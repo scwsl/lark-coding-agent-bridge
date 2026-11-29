@@ -106,6 +106,44 @@ describe('finalAnswerState', () => {
     expect(text).not.toContain('我先看一下日志');
   });
 
+  it('does not count a [[BRIEF]] marker as part of a short sign-off', () => {
+    // 结果提醒群里 agent 收尾会写 [[BRIEF: …]]（最多 50 字）：按原文算字数会越过 40 字的短收尾线，
+    // 前面的答案就被丢掉，只发出「已保存。」（2026-11-29 周自查）。
+    const answer = `结论：${'配置没问题，'.repeat(40)}可以上线。`;
+    const state = run([
+      { type: 'text', delta: answer },
+      ...tool('t1'),
+      { type: 'text', delta: '已保存。\n[[BRIEF: 配置核对完成，可以上线，需主人确认发布窗口与回滚预案]]' },
+      done,
+    ]);
+    const text = renderText(stripControlMarkers(finalAnswerState(state)));
+    expect(text).toContain(answer);
+    expect(text).toContain('已保存。');
+    expect(text).not.toContain('[[BRIEF');
+  });
+
+  it('keeps the answer when the tail after the last tool call is only a marker', () => {
+    const answer = '巡检完成：3 台设备双中心在线，清单见附件。';
+    const state = run([
+      { type: 'text', delta: answer },
+      ...tool('t1'),
+      { type: 'text', delta: '[[BRIEF: 巡检完成，3 台设备双中心在线，需要确认是否下线处理并通知负责人]]' },
+      done,
+    ]);
+    expect(renderText(stripControlMarkers(finalAnswerState(state))).trim()).toBe(answer);
+  });
+
+  it('does not count a [[NEW_SESSION]] marker as part of a short sign-off', () => {
+    const answer = `结论：${'排查完毕，'.repeat(50)}`;
+    const state = run([
+      { type: 'text', delta: answer },
+      ...tool('t1'),
+      { type: 'text', delta: '已归档。\n[[NEW_SESSION: 排查完 ALF 校准卡住问题，已归档结论与修复建议]]' },
+      done,
+    ]);
+    expect(renderText(stripControlMarkers(finalAnswerState(state)))).toContain(answer);
+  });
+
   it('does not pull short notes back in front of a short answer', () => {
     const state = run([
       { type: 'text', delta: '我先看一下日志。' },

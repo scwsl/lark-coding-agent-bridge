@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { log } from '../core/logger';
 
 /**
  * Who started the current turn and from where, for tools the agent runs
@@ -36,16 +37,21 @@ export function runContextPath(appDir: string, scope: string): string {
   return join(runContextDir(appDir), `${name}.json`);
 }
 
-/** Write atomically; returns the path, or undefined when the write failed. */
+/**
+ * Write atomically, owner-only (0600: it names the senders and the chat);
+ * returns the path, or undefined when the write failed.
+ */
 export function writeRunContext(appDir: string, ctx: RunContext): string | undefined {
   const path = runContextPath(appDir, ctx.scope);
   try {
-    mkdirSync(runContextDir(appDir), { recursive: true });
+    mkdirSync(runContextDir(appDir), { recursive: true, mode: 0o700 });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(ctx, null, 2), 'utf8');
+    writeFileSync(tmp, JSON.stringify(ctx, null, 2), { encoding: 'utf8', mode: 0o600 });
     renameSync(tmp, path);
     return path;
-  } catch {
+  } catch (err) {
+    // The turn still runs; scripts reading the context then see none.
+    log.warn('run-context', 'write-failed', { scope: ctx.scope, err: err instanceof Error ? err.message : String(err) });
     return undefined;
   }
 }

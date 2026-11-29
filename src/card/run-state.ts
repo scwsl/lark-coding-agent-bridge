@@ -395,8 +395,13 @@ export const FINAL_ANSWER_EARLIER_MIN = 200;
  * ("我先看一下…") never reach the bar, and a `[[NO_REPLY]]` tail stays as is.
  */
 function withEarlierAnswer(before: readonly Block[], tail: Block[]): Block[] {
+  // What the agent wrote, without the bridge's notes and without the
+  // [[BRIEF: …]] / [[NEW_SESSION…]] markers it ends on: those are stripped
+  // before sending, so counting them would push a sign-off over the bar.
   const own = (blocks: readonly Block[]): string =>
-    blocks.map((b) => (b.kind === 'text' && !b.note ? b.content : '')).join('').trim();
+    stripNewSessionMarker(
+      stripBriefMarker(blocks.map((b) => (b.kind === 'text' && !b.note ? b.content : '')).join('')),
+    ).trim();
   const tailText = own(tail);
   if (tailText.length >= FINAL_ANSWER_SIGN_OFF_MAX || tailText.includes(NO_REPLY_MARKER)) return tail;
   let best: Block[] = [];
@@ -410,7 +415,9 @@ function withEarlierAnswer(before: readonly Block[], tail: Block[]): Block[] {
     else settle();
   }
   settle();
-  if (own(best).length < FINAL_ANSWER_EARLIER_MIN) return tail;
+  // A tail that is only a marker sends nothing: any earlier answer beats that.
+  const bestText = own(best);
+  if (!bestText || (tailText && bestText.length < FINAL_ANSWER_EARLIER_MIN)) return tail;
   const lastOfBest = best[best.length - 1];
   const joint: Block[] =
     lastOfBest?.kind === 'text' && !/\n\s*$/.test(lastOfBest.content)

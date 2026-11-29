@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -21,5 +21,23 @@ describe('run context file', () => {
     expect(p1!.startsWith(join(dir, 'run-context'))).toBe(true);
     expect(JSON.parse(readFileSync(p1!, 'utf8')).senders[0].openId).toBe('ou_2');
     expect(runContextPath(dir, 'oc_b')).not.toBe(p1);
+  });
+
+  it('is readable by the owner only: it names the senders and the chat', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'runctx-'));
+    const p = writeRunContext(dir, {
+      scope: 'oc_a', chatId: 'oc_a', mode: 'p2p', ownerRun: false, publicDm: true,
+      senders: [{ openId: 'ou_1', name: 'A' }], messageIds: ['om_1'], updatedAt: '2026-11-29T00:00:00Z',
+    });
+    expect(statSync(p!).mode & 0o777).toBe(0o600);
+  });
+
+  it('returns undefined when the file cannot be written', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'runctx-')), 'not-a-dir');
+    writeFileSync(file, 'x');
+    expect(writeRunContext(file, {
+      scope: 'oc_a', chatId: 'oc_a', mode: 'p2p', ownerRun: true, publicDm: false,
+      senders: [], messageIds: [], updatedAt: '2026-11-29T00:00:00Z',
+    })).toBeUndefined();
   });
 });

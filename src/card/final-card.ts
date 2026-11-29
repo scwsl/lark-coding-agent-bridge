@@ -1,6 +1,6 @@
 import type { CardHeaderTemplate } from '../config/schema';
 import { runStrings, type Locale } from './i18n';
-import { deepMaskEmails } from './mask-email';
+import { deepMaskEmails, maskEmails } from './mask-email';
 import { pauseNotice } from './pause-notice';
 import { backgroundLeft, type RunState } from './run-state';
 
@@ -70,7 +70,8 @@ export function renderFinalCard(state: RunState, opts: FinalCardOptions): object
 
 /** The same content as plain markdown, for when the card cannot be sent. */
 export function finalCardText(state: RunState, locale?: Locale): string {
-  return [finalCardAnswer(state), finalCardStatus(state, locale)].filter(Boolean).join('\n\n');
+  // Masked like every other render: the tenant audit rejects raw emails (see mask-email).
+  return maskEmails([finalCardAnswer(state), finalCardStatus(state, locale)].filter(Boolean).join('\n\n'));
 }
 
 /** What the agent wrote: text blocks without the bridge's own notes. */

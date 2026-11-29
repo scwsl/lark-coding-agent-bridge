@@ -130,6 +130,13 @@ describe('final card', () => {
   it('masks raw email addresses like every other card', () => {
     expect(JSON.stringify(render(answer('联系 someone@example.com')))).not.toContain('someone@example.com');
   });
+
+  it('masks raw email addresses in the plain-text fallback too', () => {
+    // 卡片超预算或被拒时改发 markdown：不打码会被租户审核 400 拒掉，兜底也丢了（2026-11-29 周自查）。
+    const text = finalCardText(answer('Co-Authored-By: Claude <noreply@anthropic.com>'));
+    expect(text).not.toContain('noreply@anthropic.com');
+    expect(text).toContain('noreply[at]anthropic.com');
+  });
 });
 
 describe('finalCard preference', () => {

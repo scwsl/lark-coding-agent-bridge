@@ -29,8 +29,8 @@ describe('outbound send retry dedupe (SDK patch)', () => {
     expect(calls).toHaveLength(3);
     const uuids = new Set(calls.map((c) => c.uuid));
     expect(uuids.size).toBe(1);
-    expect(typeof calls[0].uuid).toBe('string');
-    expect((calls[0].uuid as string).length).toBeLessThanOrEqual(50);
+    expect(typeof calls[0]!.uuid).toBe('string');
+    expect((calls[0]!.uuid as string).length).toBeLessThanOrEqual(50);
   });
 
   it('reuses one uuid across retries of a create, and a new send gets a new uuid', async () => {
@@ -38,7 +38,7 @@ describe('outbound send retry dedupe (SDK patch)', () => {
     await sender.sendCardByReference('oc_x', 'chat_id', 'card_1', {});
     await sender.sendCardByReference('oc_x', 'chat_id', 'card_2', {});
     expect(calls).toHaveLength(3);
-    expect(calls[0].uuid).toBe(calls[1].uuid);
-    expect(calls[2].uuid).not.toBe(calls[0].uuid);
+    expect(calls[0]!.uuid).toBe(calls[1]!.uuid);
+    expect(calls[2]!.uuid).not.toBe(calls[0]!.uuid);
   });
 });
