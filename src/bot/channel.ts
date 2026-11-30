@@ -97,6 +97,7 @@ import {
   scheduleWorkingReactionCleanup,
   sendCotDegradedNotice,
   sendFinalReply,
+  sendMarkdownAsPosts,
   shouldOpenProgressStream,
 } from './reply-delivery';
 import {
@@ -3110,7 +3111,7 @@ async function deliverRunReply(
           if (separateFinalReply) return;
           const body = renderText(filterForPrefs(state), locale);
           if (body.trim()) {
-            await channel.send(chatId, { markdown: body }, sendOpts);
+            await sendMarkdownAsPosts(channel, chatId, body, sendOpts);
           }
         },
         rescue: separateFinalReply
@@ -3118,9 +3119,8 @@ async function deliverRunReply(
           : async (state) => {
               const body = renderText(finalAnswerOnlyState(filterForPrefs(state)));
               if (!body.trim()) return;
-              const result = await channel.send(chatId, { markdown: body }, sendOpts);
-              requireMessageReceipt(result, 'markdown');
-              log.info('outbound', 'rescue-sent', { scope, via: 'markdown', messageId: result.messageId });
+              const ids = await sendMarkdownAsPosts(channel, chatId, body, sendOpts);
+              log.info('outbound', 'rescue-sent', { scope, via: 'markdown', messageId: ids[0], posts: ids.length });
             },
       });
     } catch (err) {

@@ -114,6 +114,21 @@ async function sendPosts(
   return ids;
 }
 
+/**
+ * A finished reply, in one go, as posts (split to fit): the SDK's own
+ * `{ markdown }` send puts code blocks back with `String.replace` (`$$`, `$&`,
+ * `$'` in code get rewritten) and squeezes blank lines inside them.
+ * Returns the ids of the messages sent.
+ */
+export async function sendMarkdownAsPosts(
+  channel: LarkChannel,
+  chatId: string,
+  markdown: string,
+  sendOpts: { replyTo: string; replyInThread?: boolean },
+): Promise<string[]> {
+  return sendPosts(channel, chatId, answerPosts(markdown), sendOpts);
+}
+
 /** Index of the run's answer in `blocks`: the text blocks after the last tool call. */
 function answerStart(blocks: Block[]): number {
   let i = blocks.length;
@@ -445,22 +460,12 @@ export async function sendFinalReply(input: {
     }
   } else if (input.replyMode === 'markdown') {
     if (body.trim()) {
-      const result = await input.channel.send(
-        input.chatId,
-        { markdown: body },
-        input.sendOpts,
-      );
-      requireMessageReceipt(result, 'markdown');
-      log.info('outbound', 'sent', outboundLogFields(input, 'markdown', body, result));
+      const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+      log.info('outbound', 'sent', { ...outboundLogFields(input, 'markdown', body, { messageId: ids[0] }), posts: ids.length });
     }
   } else if (body.trim()) {
-    const result = await input.channel.send(
-      input.chatId,
-      { markdown: body },
-      input.sendOpts,
-    );
-    requireMessageReceipt(result, 'text');
-    log.info('outbound', 'sent', outboundLogFields(input, 'text', body, result));
+    const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+    log.info('outbound', 'sent', { ...outboundLogFields(input, 'text', body, { messageId: ids[0] }), posts: ids.length });
   }
 }
 
@@ -508,9 +513,11 @@ async function sendFinalCard(
     log.info('outbound', 'final-card-too-large', { scope: input.scope, bytes: cardBytes(card) });
   }
   const markdown = finalCardText(input.state, locale);
-  const result = await input.channel.send(input.chatId, { markdown }, input.sendOpts);
-  requireMessageReceipt(result, 'final-card-fallback');
-  log.info('outbound', 'sent', outboundLogFields(input, 'final-card-fallback', markdown, result));
+  const ids = await sendMarkdownAsPosts(input.channel, input.chatId, markdown, input.sendOpts);
+  log.info('outbound', 'sent', {
+    ...outboundLogFields(input, 'final-card-fallback', markdown, { messageId: ids[0] }),
+    posts: ids.length,
+  });
 }
 
 export function requireMessageReceipt(result: { messageId?: string }, type: string): void {
@@ -737,9 +744,8 @@ export async function rescueCardReply(input: {
   } catch (err) {
     stepFailed('card', err);
   }
-  const result = await input.channel.send(input.chatId, { markdown: body }, input.sendOpts);
-  requireMessageReceipt(result, 'markdown');
-  log.info('outbound', 'rescue-sent', { scope: input.scope, via: 'markdown', messageId: result.messageId });
+  const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+  log.info('outbound', 'rescue-sent', { scope: input.scope, via: 'markdown', messageId: ids[0], posts: ids.length });
 }
 
 export function scheduleWorkingReactionCleanup(
