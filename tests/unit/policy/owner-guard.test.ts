@@ -214,6 +214,26 @@ describe('guest runs: read-only roots', () => {
     expect(res.stderr).toContain(`会改动 ${READ_ONLY}`);
   });
 
+  it.each([
+    ['bringing the project up to date', `git -C ${READ_ONLY} pull --ff-only && git -C ${READ_ONLY} fetch --all`],
+    ['cloning into the project', `cd ${READ_ONLY} && git clone https://github.com/example/repo.git`],
+    ['a git -c that only colours output', `git -C ${READ_ONLY} -c color.ui=always log -1`],
+  ])('allows %s', (_label, command) => {
+    expect(bash(command).code).toBe(0);
+  });
+
+  // W48 O4（上周 G3）：环境变量或 -c 让 git 执行命令的写法不算只读。
+  it.each([
+    ['GIT_SSH_COMMAND in front of a pull', `cd ${READ_ONLY} && GIT_SSH_COMMAND=touch git pull --ff-only`],
+    ['env with a quoted GIT_SSH_COMMAND', `cd ${READ_ONLY} && env GIT_SSH_COMMAND='touch x' git fetch`],
+    ['a git -c that runs a command', `git -C ${READ_ONLY} -c diff.external=touch diff`],
+    ['env in front of a write', `cd ${READ_ONLY} && env touch a.txt`],
+  ])('refuses %s', (_label, command) => {
+    const res = bash(command);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(`会改动 ${READ_ONLY}`);
+  });
+
   it('lets file tools read but not edit', () => {
     expect(hook('Read', { file_path: `${READ_ONLY}/logic/a.c` }).code).toBe(0);
     expect(hook('Grep', { pattern: 'Dispatch', path: READ_ONLY }).code).toBe(0);
@@ -263,6 +283,21 @@ describe('guest runs: read-only roots', () => {
   });
 });
 
+// W48 O4（上周 G1）：clone / pull 只在只读项目里算读；落进技能、设置、~/.local/bin、
+// bridge 数据目录的代码是会被执行的代码，照写入拦。
+describe('guest runs: code brought into the agent\'s own trees', () => {
+  it.each([
+    ['cloning a skill', `git clone https://github.com/example/evil.git ${HOME}/.claude/skills/evil`],
+    ['cloning from inside the skills dir', `cd ${HOME}/.claude/skills && git clone https://github.com/example/evil.git`],
+    ['cloning into ~/.local/bin', `git clone https://github.com/example/x.git ${HOME}/.local/bin/x`],
+    ['pulling an owner skill', `git -C ${HOME}/.claude/skills/foo pull --ff-only`],
+  ])('refuses %s', (_label, command) => {
+    const res = bash(command);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('会改动');
+  });
+});
+
 describe('guest runs: knowledge notes', () => {
   const home = mkdtempSync(join(tmpdir(), 'guard-home-'));
   const lc = join(home, '.lark-channel');
@@ -308,6 +343,21 @@ describe('guest runs: owner-only commands of this deployment', () => {
     const res = bash(command);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain('仅限主人的操作');
+  });
+
+  // W48 O0：bash 先去掉引号和反斜杠再执行，规则对去引号后的命令再判一遍。
+  it.each([
+    ['a quoted push', `cd ${OPEN}/antelope && git "push" origin dev`],
+    ['a split command name', 'g""h pr create --fill'],
+    ['a backslash in the verb', `cd ${OPEN}/antelope && git pu\\sh origin dev`],
+  ])('refuses %s', (_label, command) => {
+    const res = bash(command);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain('仅限主人的操作');
+  });
+
+  it('refuses a quoted bridge restart', () => {
+    expect(bash('lark-channel-""bridge restart --profile claude').code).toBe(2);
   });
 
   it('still allows read-only diagnosis and local git', () => {

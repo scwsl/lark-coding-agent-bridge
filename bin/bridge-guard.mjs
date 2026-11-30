@@ -45,12 +45,22 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 const CONTROL = /\blark-channel-bridge\b|\blaunchctl\b|bridge-restart-when-idle|bridge_watchdog/;
-const WRITE_VERB =
-  /^(?:sudo\s+)?(?:\w+=\S*\s+)*(?:cp|mv|rm|rmdir|ln|chmod|chown|touch|mkdir|install|truncate|rsync|unlink|tee|patch|git|dd)\b/;
+// Wrappers and `VAR=value` prefixes (quoted values included) in front of the
+// command: `env GIT_SSH_COMMAND='touch x' git pull` still runs git.
+const PREFIX = String.raw`(?:(?:sudo|env|command|nice|nohup|exec|time)\s+(?:-\S+\s+)*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*\s+)*`;
+const WRITE_VERB = new RegExp(
+  `^${PREFIX}(?:cp|mv|rm|rmdir|ln|chmod|chown|touch|mkdir|install|truncate|rsync|unlink|tee|patch|git|dd)\\b`,
+);
 // Git subcommands that only read the repository, so read-only projects
 // (`access.guestReadOnlyRoots`) can still be browsed with git.
-const GIT_PREFIX =
-  /^(?:sudo\s+)?(?:\w+=\S*\s+)*git\s+(?:(?:-C|-c)\s+\S+\s+|--no-pager\s+|--(?:git-dir|work-tree)=\S+\s+)*/;
+const GIT_PREFIX = new RegExp(
+  `^${PREFIX}git\\s+(?:(?:-C|-c)\\s+\\S+\\s+|--no-pager\\s+|--(?:git-dir|work-tree)=\\S+\\s+)*`,
+);
+// `git -c <key>=…` keys that only change how output looks; any other key may
+// run a command (core.pager, diff.external, core.sshCommand, core.fsmonitor …).
+const SAFE_GIT_CONFIG = /^(?:color\.[\w.-]+|core\.quotepath|safe\.directory|i18n\.[\w.-]+|log\.[\w.-]+|column\.ui|diff\.renames|diff\.noprefix|advice\.[\w.-]+)=/i;
+// Environment that makes git run a command or read other config.
+const GIT_RUNS_ENV = /(?:^|\s)(?:GIT_(?:SSH|SSH_COMMAND|PROXY_COMMAND|EXTERNAL_DIFF|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG|ASKPASS|EDITOR|PAGER|SEQUENCE_EDITOR|EXEC_PATH|TEMPLATE_DIR|DIR|WORK_TREE)|SSH_ASKPASS|PAGER|EDITOR|VISUAL)=/;
 const GIT_READ = new RegExp(
   `${GIT_PREFIX.source}(?:log|show|diff|grep|blame|ls-files|ls-tree|cat-file|rev-parse|rev-list|describe|shortlog|merge-base|name-rev|status|count-objects|for-each-ref|show-ref|ls-remote|check-ignore|whatchanged|cherry|version)(?![\\w-])`,
 );
@@ -277,6 +287,13 @@ function isGitListing(sub, rest) {
 }
 
 function isGitRead(trimmed) {
+  const head = trimmed.match(GIT_PREFIX)?.[0];
+  if (head !== undefined) {
+    if (GIT_RUNS_ENV.test(head)) return false;
+    for (const m of head.matchAll(/(?:^|\s)-c\s+(\S+)/g)) {
+      if (!SAFE_GIT_CONFIG.test(m[1].replace(/^['"]|['"]$/g, ''))) return false;
+    }
+  }
   if (GIT_READ.test(trimmed)) return true;
   const call = trimmed.match(GIT_CALL);
   if (!call) return false;
@@ -287,6 +304,33 @@ function isGitRead(trimmed) {
 
 function isWriteVerb(trimmed) {
   return (WRITE_VERB.test(trimmed) && !isGitRead(trimmed)) || IN_PLACE.test(trimmed);
+}
+
+/**
+ * `git clone / pull / fetch / submodule / remote update`: let through as
+ * reads so read-only projects can be brought up to date, but they still put
+ * files on disk.
+ */
+function isCodeUpdate(trimmed) {
+  const call = trimmed.match(GIT_CALL);
+  return !!call && ['clone', 'pull', 'fetch', 'submodule', 'remote'].includes(call[1]) && !GIT_READ.test(trimmed);
+}
+
+/**
+ * Trees where code brought in is code that runs: the agent's own skills and
+ * settings (~/.claude, ~/.agents), ~/.local/bin, LaunchAgents, and the bridge's
+ * data (skill libraries, knowledge). Updating code is only a read in the
+ * projects opened read-only (主人 11-30：clone 只在只读项目里放行).
+ */
+function isPrivateTree(path, home) {
+  if (!within(path, home) || path === home) return false;
+  const rel = path.slice(home.length + 1);
+  return rel.startsWith('.') || rel === 'Library' || rel.startsWith('Library/');
+}
+
+/** Does this segment write into a write-fenced place it runs in or names? */
+function writesInFence(trimmed, fencePath, home) {
+  return isWriteVerb(trimmed) || (isCodeUpdate(trimmed) && isPrivateTree(fencePath, home));
 }
 
 // What a search tool is looking for is text, not a place: `grep -n "a\|/Users"`
@@ -547,9 +591,9 @@ function blankSearchPatterns(cmd) {
   return out;
 }
 
-function writesInto(segment, rule) {
+function writesInto(segment, rule, home) {
   const trimmed = segment.trim();
-  if (isWriteVerb(trimmed)) return true;
+  if (writesInFence(trimmed, rule.path, home)) return true;
   return new RegExp(`>{1,2}\\s*['"]?${escapeRe(rule.path)}(?![^/\\s'"\`;|&()<>])`).test(segment);
 }
 
@@ -574,8 +618,10 @@ function writeFence(here, cfg) {
 }
 
 /** Does `trimmed`, run from inside `fence`, write into it? */
-function writesFromInside(trimmed, here, fence) {
+function writesFromInside(trimmed, here, fence, home) {
   if (RELATIVE_REDIRECT.test(trimmed)) return true;
+  // `cd ~/.claude/skills && git clone <repo>` lands right here.
+  if (isCodeUpdate(trimmed) && isPrivateTree(fence.path, home)) return true;
   if (!isWriteVerb(trimmed)) return false;
   // Variables and globs may point anywhere: count them as writing here.
   return writeArgs(trimmed).some(
@@ -638,12 +684,12 @@ function fencedArea(segment, here, cfg) {
   const trimmed = segment.trim();
   // `cd <read-only> && touch x` writes there without naming it again.
   const fence = writeFence(here, cfg);
-  if (fence && writesFromInside(trimmed, here, fence)) return deny(`这条命令会改动 ${fence.path}`);
+  if (fence && writesFromInside(trimmed, here, fence, cfg.home)) return deny(`这条命令会改动 ${fence.path}`);
   for (const rule of cfg.rules ?? []) {
     const named = mentioned(segment, rule);
     if (named === null) continue;
     if (rule.bash === 'any') return deny(`这条命令会读取或改动 ${rule.path}`, notesHint(named, cfg));
-    if (!/^cd\s/.test(trimmed) && writesInto(segment, rule)) return deny(`这条命令会改动 ${rule.path}`);
+    if (!/^cd\s/.test(trimmed) && writesInto(segment, rule, cfg.home)) return deny(`这条命令会改动 ${rule.path}`);
   }
   return null;
 }
@@ -695,15 +741,28 @@ function nextDir(segment, here) {
   return cd?.dir ?? here;
 }
 
+/**
+ * The command as the shell will see its words: quotes and backslashes gone,
+ * so `jira issue "delete"`, `--se""nd` or `LARK_CHANNEL_RUN_CONT""EXT` read as
+ * what runs. Rules are tried on both forms: only ever refuses more.
+ */
+function unquoted(cmd) {
+  return cmd.replace(/\\\n/g, '').replace(/['"\\]/g, '');
+}
+
 function decideBash(command, cfg, cwd, depth = 0) {
   const full = normalize(String(command ?? ''), cfg.home);
-  if (CONTROL.test(full)) return deny('这条命令会控制 bridge 进程（启停、重启或 launchd）');
+  if (CONTROL.test(full) || CONTROL.test(unquoted(full))) {
+    return deny('这条命令会控制 bridge 进程（启停、重启或 launchd）');
+  }
   // What a search looks for is text: `git grep "INSERT INTO t"` and
   // `grep -r "kubectl delete" docs` run neither.
   const blanked = blankSearchPatterns(full);
   const searched = runsOutput(blanked) ? full : blanked;
+  const bare = unquoted(searched);
   for (const re of cfg.deniedCommands ?? []) {
-    if (new RegExp(re).test(searched)) return deny('这条命令属于仅限主人的操作');
+    const rule = new RegExp(re);
+    if (rule.test(searched) || rule.test(bare)) return deny('这条命令属于仅限主人的操作');
   }
   const cmd = blankSearchPatterns(stripDataHeredocs(full));
   const segments = cmd.split(SEGMENTS).filter((s) => s.trim());
