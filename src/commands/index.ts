@@ -118,6 +118,19 @@ function canRunCommand(cmd: string, ctx: CommandContext): boolean {
   return canRunCommandInChat(ctx.controls.profileConfig, ctx.controls, cmd, ctx.msg.chatId, ctx.msg.senderId).ok;
 }
 
+/**
+ * Commands that end or restart the conversation, so what others queued behind
+ * the running task is dropped with it. Any other command (`/status`, `/usage`…)
+ * leaves the queue alone.
+ */
+const QUEUE_CLEARING_COMMANDS = new Set(['/stop', '/new', '/reset']);
+
+/** Whether a message that was handled as a command also drops the messages queued for its scope. */
+export function clearsPendingQueue(content: string): boolean {
+  const cmd = content.trim().split(/\s+/)[0] ?? '';
+  return QUEUE_CLEARING_COMMANDS.has(cmd);
+}
+
 export async function tryHandleCommand(ctx: CommandContext): Promise<boolean> {
   const trimmed = ctx.msg.content.trim();
   if (!trimmed.startsWith('/')) {

@@ -51,7 +51,7 @@ import {
   type Terminal,
 } from '../card/run-state';
 import { renderText } from '../card/text-renderer';
-import { tryHandleCommand, type Controls } from '../commands';
+import { clearsPendingQueue, tryHandleCommand, type Controls } from '../commands';
 import { parseNotifyTarget, type AppConfig, type MessageReplyMode } from '../config/schema';
 import {
   effortPrefForChat,
@@ -1408,7 +1408,9 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     ...(autoResumer ? { autoResumer } : {}),
   });
   if (handled) {
-    const dropped = pending.cancel(scope);
+    // Only /stop, /new and /reset end the conversation the queued messages
+    // were meant for; a /status in between must not eat someone's follow-up.
+    const dropped = clearsPendingQueue(emsg.content ?? '') ? pending.cancel(scope) : [];
     // Dropped, not run: their 稍等 would otherwise stay on for good.
     void deps.queuedReactions?.release(dropped.map((m) => m.messageId));
     log.info('intake', 'command', { scope, droppedPending: dropped.length });
