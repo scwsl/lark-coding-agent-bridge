@@ -1194,10 +1194,14 @@ function postTexts(channel: FakeLarkChannel): string[] {
     .map((post) => post.zh_cn.content[0]![0]!.text);
 }
 
+/** The body of the last reply sent: the post's `md` text (replies go out as posts, not through the SDK's markdown send). */
 function lastMarkdown(channel: FakeLarkChannel): string {
-  const content = channel.sent.at(-1)?.content as { markdown?: string } | undefined;
-  expect(content?.markdown).toBeTypeOf('string');
-  return content?.markdown ?? '';
+  const content = channel.sent.at(-1)?.content as
+    | { markdown?: string; post?: { zh_cn: { content: Array<Array<{ text: string }>> } } }
+    | undefined;
+  const text = content?.post?.zh_cn.content[0]?.[0]?.text ?? content?.markdown;
+  expect(text).toBeTypeOf('string');
+  return text ?? '';
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {

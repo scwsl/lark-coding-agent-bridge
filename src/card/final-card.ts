@@ -31,6 +31,8 @@ export interface FinalCardOptions {
   headerIcon?: string;
   /** Model name for the optional grey footer line; none when absent. */
   footerModel?: string;
+  /** A grey line above the answer, for a card that is not a reply to someone (a scheduled job's banner). */
+  banner?: string;
   locale?: Locale;
 }
 
@@ -48,6 +50,7 @@ export function renderFinalCard(state: RunState, opts: FinalCardOptions): object
   }
 
   const elements: object[] = [];
+  if (opts.banner) elements.push(greyLine(opts.banner));
   if (answer) elements.push({ tag: 'markdown', content: answer });
   if (status) elements.push(greyLine(status));
   if (opts.footerModel) elements.push(greyLine(opts.footerModel));

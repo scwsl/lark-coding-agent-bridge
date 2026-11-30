@@ -5,10 +5,14 @@ import { agentDescriptor } from '../agent/registry';
 import { modelLabel, resolveEffortArg } from '../agent/models';
 import { processAgentStream } from '../bot/agent-stream';
 import { recordRunSessionEvent, startRunFlow } from '../bot/run-flow';
+import { writeRunContext, type RunContext } from '../core/run-context';
+import { answerPosts } from '../card/answer-post';
+import { CARD_BYTE_BUDGET, cardBytes } from '../card/card-budget';
+import { renderFinalCard } from '../card/final-card';
 import { renderCard, type RunCardRenderOptions } from '../card/run-renderer';
 import type { RunState } from '../card/run-state';
 import { renderText } from '../card/text-renderer';
-import { answerTextOf, stripControlMarkers } from '../card/run-state';
+import { answerOnlyReply, answerTextOf, finalAnswerState, stripControlMarkers } from '../card/run-state';
 import { OWNER_BRIEF_INSTRUCTION, planOwnerNotice } from '../card/owner-notify';
 import { promptSection } from '../agent/prompt';
 import { buildKnowledgeContext, nativeSkillOption } from '../knowledge/inject';
@@ -18,6 +22,7 @@ import type { Controls } from '../commands/types';
 import {
   effortPrefForChat,
   getCronRunMaxMs,
+  getFinalCardPreference,
   getMessageReplyMode,
   getRunIdleTimeoutMs,
   getShowToolCalls,
@@ -33,6 +38,7 @@ import { describeCron } from './cron';
 import { jobTitleMd, type JobRunRecord, type ScheduledJob } from './types';
 import { formatDateTime } from '../core/time-format';
 import { scopeKey } from '../core/scope-key';
+import { paths } from '../config/paths';
 
 export interface JobRunnerDeps {
   channel: LarkChannel;
@@ -89,6 +95,24 @@ export async function runScheduledJob(
 
   const capability = agentCapability(deps.controls.profileConfig);
 
+  // Who the run is for, for scripts it runs (the device-command ledger): the
+  // job's creator, whose access this fire was authorized under.
+  const ownerRun = isCreator(deps.controls, job.creatorId);
+  const runContext: RunContext = {
+    scope: scopeId,
+    chatId: job.chatId,
+    mode: job.chatType,
+    ...(job.threadId ? { threadId: job.threadId } : {}),
+    senders: [{ openId: job.creatorId, type: 'user' }],
+    ownerRun,
+    publicDm: job.chatType === 'p2p' && !ownerRun && Boolean(deps.controls.profileConfig.access.publicDm?.enabled),
+    messageIds: [],
+    updatedAt: new Date(startedAt).toISOString(),
+    source: 'cron',
+    jobId: job.id,
+  };
+  const runContextFile = writeRunContext(paths.profileDir, runContext);
+
   const flow = await startRunFlow({
     scopeId,
     scope: {
@@ -107,6 +131,7 @@ export async function runScheduledJob(
     workspaces: deps.workspaces,
     executor: deps.executor,
     now: Date.now(),
+    ...(runContextFile ? { runContextFile } : {}),
     // 任务体量: the job's past runs size the next one.
     sizeKey: `job:${job.id}`,
     observability: {
@@ -170,12 +195,17 @@ export async function runScheduledJob(
     if (cap) clearTimeout(cap);
   }
 
-  const shown = stripControlMarkers(state);
+  // The same cut a chat reply gets: final-card and text (textReplyFinalOnly)
+  // carry only the answer the run ends on. Cut before the markers are
+  // stripped (a [[NO_REPLY]] answer must still be the answer).
+  const replyMode = getMessageReplyMode(deps.controls.cfg);
+  const cut = answerOnlyReply(replyMode, deps.controls.cfg) ? finalAnswerState(state) : state;
+  const shown = stripControlMarkers(cut);
   const visible = getShowToolCalls(deps.controls.cfg)
     ? shown
     : { ...shown, blocks: shown.blocks.filter((b) => b.kind !== 'tool'), reasoning: { content: '', active: false } };
 
-  await deliver(deps, job, visible).catch((err: unknown) => {
+  await deliver(deps, job, visible, replyMode).catch((err: unknown) => {
     log.fail('scheduler', err, { jobId: job.id, step: 'deliver' });
   });
 
@@ -228,19 +258,43 @@ export async function runScheduledJob(
  * message rather than a live card. In a topic group it replies to the message
  * that created the job, which is the only way to land inside that topic.
  */
-async function deliver(deps: JobRunnerDeps, job: ScheduledJob, state: RunState): Promise<void> {
+async function deliver(
+  deps: JobRunnerDeps,
+  job: ScheduledJob,
+  state: RunState,
+  replyMode: ReturnType<typeof getMessageReplyMode>,
+): Promise<void> {
   const body = renderText(state);
   if (!body.trim()) {
     log.info('scheduler', 'deliver-skip-empty', { jobId: job.id });
     return;
   }
-  const replyMode = getMessageReplyMode(deps.controls.cfg);
   const header = `⏰ 定时任务 ${jobTitleMd(job)} · ${scheduleLabel(job)}`;
-  const payload =
-    replyMode === 'card'
-      ? { card: renderCard(headedState(state, header), await cardOptions(deps, job.chatId)) }
-      : { markdown: `${header}\n\n${body}` };
-  await sendToJobChat(deps, job, payload);
+  if (replyMode === 'card') {
+    await sendToJobChat(deps, job, { card: renderCard(headedState(state, header), await cardOptions(deps, job.chatId)) });
+    return;
+  }
+  if (replyMode === 'final-card') {
+    const pref = getFinalCardPreference(deps.controls.cfg);
+    const card = renderFinalCard(state, {
+      botName: deps.channel.botIdentity?.name ?? deps.controls.profile,
+      headerTemplate: pref.headerTemplate,
+      ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
+      banner: header,
+    });
+    if (card && cardBytes(card) <= CARD_BYTE_BUDGET) {
+      try {
+        await sendToJobChat(deps, job, { card });
+        return;
+      } catch (err) {
+        // Feishu refused the card (e.g. too many tables): the answer still lands, as posts.
+        log.warn('scheduler', 'final-card-failed', { jobId: job.id, err: String(err) });
+      }
+    }
+  }
+  // text / markdown (and a final card that did not go): posts, so code blocks
+  // copy whole and keep their `$$`; the banner opens the first one.
+  for (const post of answerPosts(`${header}\n\n${body}`)) await sendToJobChat(deps, job, { post });
 }
 
 /** Post a plain notice (failure, auto-disable) into the job's chat. */
@@ -263,7 +317,7 @@ function ownerNotifyTarget(deps: JobRunnerDeps, job: ScheduledJob): string | und
 async function sendToJobChat(
   deps: JobRunnerDeps,
   job: ScheduledJob,
-  payload: { markdown: string } | { card: object } | { text: string },
+  payload: { markdown: string } | { card: object } | { text: string } | { post: object },
   mentions?: MentionInfo[],
 ): Promise<void> {
   const withMentions = mentions && mentions.length > 0 ? { mentions } : {};

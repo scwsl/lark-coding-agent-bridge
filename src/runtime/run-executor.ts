@@ -76,6 +76,8 @@ export interface SubmitRunInput {
   accountLineCap?: AgentRunOptions['accountLineCap'];
   /** See AgentRunOptions.sizeHint. */
   sizeHint?: AgentRunOptions['sizeHint'];
+  /** See AgentRunOptions.lateSizeHint. */
+  lateSizeHint?: AgentRunOptions['lateSizeHint'];
   /** See AgentRunOptions.sizeKey. */
   sizeKey?: string;
   nowait?: boolean;
@@ -214,6 +216,7 @@ export class RunExecutor {
       ...(input.subagentModel ? { subagentModel: input.subagentModel } : {}),
       ...(input.accountLineCap ? { accountLineCap: input.accountLineCap } : {}),
       ...(input.sizeHint ? { sizeHint: input.sizeHint } : {}),
+      ...(input.lateSizeHint ? { lateSizeHint: input.lateSizeHint } : {}),
       ...(input.sizeKey ? { sizeKey: input.sizeKey } : {}),
     };
     const compatKey = runCompatKey({ ...runOptions, gated: Boolean(input.gate) });

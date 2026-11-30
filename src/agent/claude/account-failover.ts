@@ -114,6 +114,16 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   if (start.why.length > 0 || isBigSize(start.size)) {
     log.info('claude-accounts', 'run-start-size', { runId, account: account.id, size: start.size, why: start.why, borrowed });
   }
+  // A rating that came in after the start: book its size when it lands.
+  void opts.lateSizeHint?.then(
+    (hint) => {
+      const grown = hint ? tracker.raiseTo(hint.size) : undefined;
+      if (!grown || !scheduler.reservationOf(runId)) return;
+      scheduler.update(runId, { size: grown, reserveUsd: tracker.reserveUsd() });
+      log.info('claude-accounts', 'size-upgrade', { runId, size: grown, late: true, why: hint!.why });
+    },
+    () => {},
+  );
   let current = deps.spawn(opts, account);
   let sessionId = opts.sessionId;
   let stopped = false;

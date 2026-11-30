@@ -12,7 +12,7 @@ import type {
 } from '@larksuite/channel';
 import { createLarkChannel, normalize } from '@larksuite/channel';
 import { mkdirSync } from 'node:fs';
-import { type RunContext, writeRunContext } from './run-context';
+import { type RunContext, pruneLegacyRunContexts, pruneRunContexts, writeRunContext } from '../core/run-context';
 import { entryTrackerFor } from './entry-tracker';
 import { dirname, join } from 'node:path';
 import { agentAccountName, startAgentWindowStagger } from '../agent/account';
@@ -39,6 +39,7 @@ import { withoutOffLocaleProgress } from '../card/progress-language';
 import { renderCard, renderTopicOpenerCard } from '../card/run-renderer';
 import type { RunCardRenderOptions } from '../card/run-renderer';
 import {
+  answerOnlyReply,
   backgroundLeft,
   finalAnswerState,
   finalizeIfRunning,
@@ -51,7 +52,7 @@ import {
   type Terminal,
 } from '../card/run-state';
 import { renderText } from '../card/text-renderer';
-import { tryHandleCommand, type Controls } from '../commands';
+import { clearsPendingQueue, tryHandleCommand, type Controls } from '../commands';
 import { parseNotifyTarget, type AppConfig, type MessageReplyMode } from '../config/schema';
 import {
   effortPrefForChat,
@@ -66,7 +67,6 @@ import {
   getShowToolCalls,
   getSmartSession,
   getFinalCardPreference,
-  getTextReplyFinalOnly,
   getWorktreeCleanupIdleDays,
   resolveBotOverload,
 } from '../config/schema';
@@ -74,7 +74,8 @@ import { resolveAppSecret } from '../config/secret-resolver';
 import { tmpdir } from 'node:os';
 import { AutoEffortStore, resolveAutoEffort } from '../agent/auto-effort';
 import { claudeAccountPool } from '../agent/claude/accounts';
-import { autoEffortByline, startAutoEffort, type AutoEffortPick, type AutoEffortPlan } from './auto-effort-flow';
+import { autoEffortByline, startAutoEffort, unratedSizeHint, type AutoEffortPick, type AutoEffortPlan } from './auto-effort-flow';
+import type { SizeHint } from '../agent/claude/task-size';
 import { overloadCard } from '../card/templates';
 import { botOwnersOf, BotOverloadGuard, isBotOnlyBatch, isOverloadExempt } from './bot-overload';
 import { fireAndForget } from '../core/fire-and-forget';
@@ -97,6 +98,7 @@ import {
   scheduleWorkingReactionCleanup,
   sendCotDegradedNotice,
   sendFinalReply,
+  sendMarkdownAsPosts,
   shouldOpenProgressStream,
 } from './reply-delivery';
 import {
@@ -535,6 +537,14 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     deps.appPaths?.profileDir ? join(deps.appPaths.profileDir, 'auto-effort.json') : undefined,
   );
   await autoEfforts.load();
+  // Run-context files (one per scope, rewritten each batch): drop the ones a
+  // week stale, and the old shared directory's leftovers.
+  {
+    const profileDir = deps.appPaths?.profileDir ?? paths.profileDir;
+    const rootDir = paths.rootDir;
+    const removed = pruneRunContexts(profileDir) + pruneLegacyRunContexts(rootDir);
+    if (removed > 0) log.info('run-context', 'pruned', { removed });
+  }
   // 指定模型: `/model sonnet …` pins a topic's model, on disk across restarts.
   const modelPins = new ModelPinStore(
     deps.appPaths?.profileDir ? join(deps.appPaths.profileDir, 'model-pins.json') : undefined,
@@ -1398,7 +1408,9 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     ...(autoResumer ? { autoResumer } : {}),
   });
   if (handled) {
-    const dropped = pending.cancel(scope);
+    // Only /stop, /new and /reset end the conversation the queued messages
+    // were meant for; a /status in between must not eat someone's follow-up.
+    const dropped = clearsPendingQueue(emsg.content ?? '') ? pending.cancel(scope) : [];
     // Dropped, not run: their 稍等 would otherwise stay on for good.
     void deps.queuedReactions?.release(dropped.map((m) => m.messageId));
     log.info('intake', 'command', { scope, droppedPending: dropped.length });
@@ -2397,10 +2409,19 @@ async function submitBatchRun(
     messageIds: batch.map((m) => m.messageId),
     updatedAt: new Date().toISOString(),
   };
-  const runContextFile = writeRunContext(paths.appDir, runContext);
+  const runContextFile = writeRunContext(paths.profileDir, runContext);
   // Alice entry: looked up after the turn starts, so it never delays the reply.
   if (runContextFile) entryTrackerFor(controls.profileConfig.access.entryTracking)?.tagTurn(runContext);
   const runSubmittedAt = Date.now();
+  const unratedSize = (): SizeHint =>
+    unratedSizeHint({
+      texts: batch.map((m) => m.content ?? ''),
+      attachments: attachments.length,
+      liveProcess: executor.hasLiveProcess(scope),
+      ...(deps.profileDir
+        ? { bigCommands: () => claudeAccountPool(deps.profileDir!).scheduler.bigCommands }
+        : {}),
+    });
   const flow = await startRunFlow({
     scopeId: scope,
     scope: scopeContext,
@@ -2435,8 +2456,10 @@ async function submitBatchRun(
     ...(firstMsg.senderName ? { actorName: firstMsg.senderName } : {}),
     ...(knowledgeDedupe ? { knowledge: knowledgeDedupe } : {}),
     ...(gate ? { gate } : {}),
+    // 任务体量 does not depend on the rating: a pinned model, or 自动分级 off,
+    // still sizes the run by its command and by whether it continues a conversation.
     ...(modelPin
-      ? { pickLevel: async () => ({ model: modelPin.model }) }
+      ? { pickLevel: async () => ({ model: modelPin.model, sizeHint: unratedSize() }) }
       : autoEffortPlan
       ? {
           pickLevel: async (resumeFrom: string | undefined) => {
@@ -2446,11 +2469,12 @@ async function submitBatchRun(
                   model: run.autoPicked.model,
                   effort: run.autoPicked.effort,
                   ...(run.autoPicked.size ? { sizeHint: run.autoPicked.size } : {}),
+                  ...(run.autoPicked.lateSize ? { lateSizeHint: run.autoPicked.lateSize } : {}),
                 }
-              : undefined;
+              : { sizeHint: unratedSize() };
           },
         }
-      : {}),
+      : { pickLevel: async () => ({ sizeHint: unratedSize() }) }),
     onBackgroundTurn: (turn) => run.deliverBackgroundTurn?.(turn) ?? Promise.resolve(),
     observability: {
       profile: controls.profile,
@@ -3110,7 +3134,7 @@ async function deliverRunReply(
           if (separateFinalReply) return;
           const body = renderText(filterForPrefs(state), locale);
           if (body.trim()) {
-            await channel.send(chatId, { markdown: body }, sendOpts);
+            await sendMarkdownAsPosts(channel, chatId, body, sendOpts);
           }
         },
         rescue: separateFinalReply
@@ -3118,9 +3142,8 @@ async function deliverRunReply(
           : async (state) => {
               const body = renderText(finalAnswerOnlyState(filterForPrefs(state)));
               if (!body.trim()) return;
-              const result = await channel.send(chatId, { markdown: body }, sendOpts);
-              requireMessageReceipt(result, 'markdown');
-              log.info('outbound', 'rescue-sent', { scope, via: 'markdown', messageId: result.messageId });
+              const ids = await sendMarkdownAsPosts(channel, chatId, body, sendOpts);
+              log.info('outbound', 'rescue-sent', { scope, via: 'markdown', messageId: ids[0], posts: ids.length });
             },
       });
     } catch (err) {
@@ -3591,14 +3614,6 @@ function withResumedNote(card: object, at: number, locale: Locale | undefined): 
 }
 
 const BACKGROUND_TURN_PREFIX = '（后台任务有了新进展）\n\n';
-
-/**
- * Replies posted once at the end that carry only the answer the run ends on:
- * `final-card` always, `text` unless `textReplyFinalOnly` is off.
- */
-function answerOnlyReply(replyMode: MessageReplyMode, cfg: AppConfig): boolean {
-  return replyMode === 'final-card' || (replyMode === 'text' && getTextReplyFinalOnly(cfg));
-}
 
 /**
  * The reply state for a background turn, or undefined when it has nothing to

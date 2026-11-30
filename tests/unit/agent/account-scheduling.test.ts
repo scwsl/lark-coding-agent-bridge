@@ -381,4 +381,32 @@ describe('account failover with scheduling', () => {
     expect(s.reservationOf('job-run-2')).toMatchObject({ size: 'L' });
     await drain(next);
   });
+
+  it('a size that arrives after the run started is booked on its reservation (late rating)', async () => {
+    const { pool } = await schedPool({ a: 50, b: 40 });
+    const gate = opened();
+    const late = opened();
+    const run = runWithAccountFailover(
+      opts('late', {
+        sessionId: 's0',
+        sizeHint: { size: 'S', why: [], continuation: true },
+        lateSizeHint: late.promise.then(() => ({ size: 'XL' as const, why: ['rating:subagents=6'] })),
+      }),
+      {
+        pool,
+        spawn: () => scripted([{ type: 'usage', costUsd: 0.1 }], gate.promise),
+        labelOf: async (account) => account.label,
+      },
+    );
+    const it = run.events[Symbol.asyncIterator]();
+    await it.next();
+    expect(pool.scheduler.reservationOf('late')).toMatchObject({ size: 'S' });
+    late.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pool.scheduler.reservationOf('late')).toMatchObject({ size: 'XL', reserveUsd: 43 });
+    gate.resolve();
+    while (!(await it.next()).done);
+    // The conversation remembers the bigger size too.
+    expect(pool.scheduler.sessionSize('s1')).toBe('XL');
+  });
 });

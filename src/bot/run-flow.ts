@@ -93,7 +93,7 @@ export interface StartRunFlowInput {
   sizeKey?: string;
   pickLevel?: (
     resumeFrom: string | undefined,
-  ) => Promise<{ model?: string; effort?: EffortLevel; sizeHint?: SizeHint } | undefined>;
+  ) => Promise<{ model?: string; effort?: EffortLevel; sizeHint?: SizeHint; lateSizeHint?: Promise<SizeHint | undefined> } | undefined>;
 }
 
 export type RunFlowRejectCode =
@@ -254,6 +254,7 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
       ...(input.compactWindowTokens ? { compactWindowTokens: input.compactWindowTokens } : {}),
       ...(input.runContextFile ? { runContextFile: input.runContextFile } : {}),
       ...(level?.sizeHint ? { sizeHint: level.sizeHint } : {}),
+      ...(level?.lateSizeHint ? { lateSizeHint: level.lateSizeHint } : {}),
       ...(input.sizeKey ? { sizeKey: input.sizeKey } : {}),
       // Adapters without subagents (Codex) ignore it.
       ...(input.profileConfig.preferences.subagentModel ? { subagentModel: input.profileConfig.preferences.subagentModel } : {}),

@@ -114,6 +114,21 @@ async function sendPosts(
   return ids;
 }
 
+/**
+ * A finished reply, in one go, as posts (split to fit): the SDK's own
+ * `{ markdown }` send puts code blocks back with `String.replace` (`$$`, `$&`,
+ * `$'` in code get rewritten) and squeezes blank lines inside them.
+ * Returns the ids of the messages sent.
+ */
+export async function sendMarkdownAsPosts(
+  channel: LarkChannel,
+  chatId: string,
+  markdown: string,
+  sendOpts: { replyTo: string; replyInThread?: boolean },
+): Promise<string[]> {
+  return sendPosts(channel, chatId, answerPosts(markdown), sendOpts);
+}
+
 /** Index of the run's answer in `blocks`: the text blocks after the last tool call. */
 function answerStart(blocks: Block[]): number {
   let i = blocks.length;
@@ -178,12 +193,14 @@ export async function deliverCodeNatively(input: {
   state: RunState;
   locale: Locale;
   updateCard?: (state: RunState) => Promise<void>;
+  /** Post only the code blocks even when the answer has no table (the `final-card` mode keeps the answer on its card). */
+  codeOnly?: boolean;
 }): Promise<'answer' | 'code' | 'none'> {
   const { state, scope } = input;
   if (state.terminal !== 'done') return 'none';
   const answer = answerFrom(state.blocks, answerStart(state.blocks));
   if (!hasCodeBlock(answer)) return 'none';
-  const as = input.updateCard && !hasMarkdownTable(answer) ? 'answer' : 'code';
+  const as = input.updateCard && !input.codeOnly && !hasMarkdownTable(answer) ? 'answer' : 'code';
   if (as === 'code' && codeBlocksAllShort(answer)) {
     log.info('outbound', 'code-post-skipped', { scope, reason: 'short' });
     return 'none';
@@ -445,22 +462,12 @@ export async function sendFinalReply(input: {
     }
   } else if (input.replyMode === 'markdown') {
     if (body.trim()) {
-      const result = await input.channel.send(
-        input.chatId,
-        { markdown: body },
-        input.sendOpts,
-      );
-      requireMessageReceipt(result, 'markdown');
-      log.info('outbound', 'sent', outboundLogFields(input, 'markdown', body, result));
+      const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+      log.info('outbound', 'sent', { ...outboundLogFields(input, 'markdown', body, { messageId: ids[0] }), posts: ids.length });
     }
   } else if (body.trim()) {
-    const result = await input.channel.send(
-      input.chatId,
-      { markdown: body },
-      input.sendOpts,
-    );
-    requireMessageReceipt(result, 'text');
-    log.info('outbound', 'sent', outboundLogFields(input, 'text', body, result));
+    const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+    log.info('outbound', 'sent', { ...outboundLogFields(input, 'text', body, { messageId: ids[0] }), posts: ids.length });
   }
 }
 
@@ -477,13 +484,15 @@ async function sendFinalCard(
   const pref: ResolvedFinalCard = input.finalCard ?? { headerTemplate: 'violet', footer: false };
   const meta = input.cardRenderOptions.meta;
   const locale = input.cardRenderOptions.locale;
-  const card = renderFinalCard(input.state, {
-    botName: meta?.title ?? '',
-    headerTemplate: pref.headerTemplate,
-    ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
-    ...(pref.footer && meta?.model ? { footerModel: meta.model } : {}),
-    ...(locale ? { locale } : {}),
-  });
+  const cardOf = (state: RunState): object | undefined =>
+    renderFinalCard(state, {
+      botName: meta?.title ?? '',
+      headerTemplate: pref.headerTemplate,
+      ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
+      ...(pref.footer && meta?.model ? { footerModel: meta.model } : {}),
+      ...(locale ? { locale } : {}),
+    });
+  const card = cardOf(input.state);
   if (!card) {
     log.info('outbound', 'skip-empty', { scope: input.scope, mode: input.replyMode });
     return;
@@ -502,15 +511,35 @@ async function sendFinalCard(
     if (result) {
       requireMessageReceipt(result, 'final-card');
       log.info('outbound', 'sent', outboundLogFields(input, 'final-card', body, result));
+      const messageId = result.messageId;
+      if (messageId) {
+        // A card's code blocks have no copy icon: its code follows as a post
+        // and the card points down at it.
+        await deliverCodeNatively({
+          channel: input.channel,
+          chatId: input.chatId,
+          scope: input.scope,
+          sendOpts: input.sendOpts,
+          state: input.state,
+          locale: locale ?? 'zh',
+          codeOnly: true,
+          updateCard: async (state) => {
+            const moved = cardOf(state);
+            if (moved) await input.channel.updateCard(messageId, moved);
+          },
+        });
+      }
       return;
     }
   } else {
     log.info('outbound', 'final-card-too-large', { scope: input.scope, bytes: cardBytes(card) });
   }
   const markdown = finalCardText(input.state, locale);
-  const result = await input.channel.send(input.chatId, { markdown }, input.sendOpts);
-  requireMessageReceipt(result, 'final-card-fallback');
-  log.info('outbound', 'sent', outboundLogFields(input, 'final-card-fallback', markdown, result));
+  const ids = await sendMarkdownAsPosts(input.channel, input.chatId, markdown, input.sendOpts);
+  log.info('outbound', 'sent', {
+    ...outboundLogFields(input, 'final-card-fallback', markdown, { messageId: ids[0] }),
+    posts: ids.length,
+  });
 }
 
 export function requireMessageReceipt(result: { messageId?: string }, type: string): void {
@@ -737,9 +766,8 @@ export async function rescueCardReply(input: {
   } catch (err) {
     stepFailed('card', err);
   }
-  const result = await input.channel.send(input.chatId, { markdown: body }, input.sendOpts);
-  requireMessageReceipt(result, 'markdown');
-  log.info('outbound', 'rescue-sent', { scope: input.scope, via: 'markdown', messageId: result.messageId });
+  const ids = await sendMarkdownAsPosts(input.channel, input.chatId, body, input.sendOpts);
+  log.info('outbound', 'rescue-sent', { scope: input.scope, via: 'markdown', messageId: ids[0], posts: ids.length });
 }
 
 export function scheduleWorkingReactionCleanup(

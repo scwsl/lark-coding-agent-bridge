@@ -224,3 +224,80 @@ describe('sendFinalReply in card mode', () => {
     expect(sent.map((s) => Object.keys(s.content)[0])).toEqual(['card']);
   });
 });
+
+describe('sendFinalReply in text / markdown mode and the final-card fallback', () => {
+  const finalState = (answer: string): RunState => ({
+    ...initialState,
+    blocks: [{ kind: 'text', content: answer, streaming: false }],
+    finalText: answer,
+    terminal: 'done',
+  });
+  const BLANKS = '```sql\nSELECT 1;\n\n\n$$ $& $\'\n```';
+  const send = (channel: LarkChannel, state: RunState, replyMode: 'text' | 'markdown' | 'final-card') =>
+    sendFinalReply({
+      channel,
+      chatId: 'oc_x',
+      scope: 'oc_x',
+      state,
+      replyMode,
+      sendOpts: { replyTo: 'om_q' },
+      cardRenderOptions: {},
+    });
+
+  for (const mode of ['text', 'markdown'] as const) {
+    it(`${mode}: sends the answer as a post, code kept byte for byte`, async () => {
+      const { channel, sent } = fakeChannel();
+      await send(channel, finalState(`结果：\n\n${BLANKS}`), mode);
+      expect(sent.map((s) => Object.keys(s.content))).toEqual([['post']]);
+      expect(postText(sent[0]!.content)).toBe(`结果：\n\n${BLANKS}`);
+    });
+  }
+
+  it('final-card: the fallback posts the answer when the card is refused', async () => {
+    const { channel, sent } = fakeChannel();
+    (channel.send as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      throw new Error('230099');
+    });
+    await send(channel, finalState(`结果：\n\n${BLANKS}`), 'final-card');
+    expect(sent.map((s) => Object.keys(s.content))).toEqual([['post']]);
+    expect(postText(sent[0]!.content)).toContain(BLANKS);
+  });
+});
+
+describe('sendFinalReply in final-card mode with code', () => {
+  const finalState = (answer: string): RunState => ({
+    ...initialState,
+    blocks: [{ kind: 'text', content: answer, streaming: false }],
+    finalText: answer,
+    terminal: 'done',
+  });
+  const send = (channel: LarkChannel, state: RunState) =>
+    sendFinalReply({
+      channel,
+      chatId: 'oc_x',
+      scope: 'oc_x',
+      state,
+      replyMode: 'final-card',
+      sendOpts: { replyTo: 'om_q' },
+      cardRenderOptions: {},
+    });
+
+  it('follows the card with the code as a post and points the card at it', async () => {
+    const { channel, sent, updated } = fakeChannel();
+    await send(channel, finalState(CODE_ANSWER));
+    expect(sent.map((s) => Object.keys(s.content)[0])).toEqual(['card', 'post']);
+    expect(postText(sent[1]!.content)).toBe(`\`\`\`sql\n${SQL}\n\`\`\``);
+    expect(updated.map((u) => u.messageId)).toEqual(['om_1']);
+    expect(JSON.stringify(updated[0]!.card)).toContain('代码见下一条消息');
+    expect(JSON.stringify(updated[0]!.card)).not.toContain('SELECT');
+    expect(JSON.stringify(updated[0]!.card)).toContain('查到了');
+  });
+
+  it('sends just the card for short code or an answer without code', async () => {
+    const { channel, sent, updated } = fakeChannel();
+    await send(channel, finalState(`执行：\n\n\`\`\`\n${SHORT}\n\`\`\``));
+    await send(channel, finalState('没有代码'));
+    expect(sent.map((s) => Object.keys(s.content)[0])).toEqual(['card', 'card']);
+    expect(updated).toEqual([]);
+  });
+});

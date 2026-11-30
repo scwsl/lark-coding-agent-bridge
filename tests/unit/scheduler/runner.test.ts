@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ startRunFlow: vi.fn(), recordRunSessionEvent: vi.fn() }));
@@ -258,6 +259,93 @@ describe('scheduled job runs', () => {
 
     expect(record.ok).toBe(true);
     expect(sent).toHaveLength(0);
+  });
+});
+
+const narrated: AgentEvent[] = [
+  { type: 'text', delta: '我先看一下日志。' },
+  { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'tail app.log' } },
+  { type: 'tool_result', id: 't1', output: 'ok', isError: false },
+  { type: 'text', delta: '昨天有两次构建失败。' },
+  { type: 'done', terminationReason: 'normal' },
+];
+
+function postBodies(): string[] {
+  return sent.flatMap((s) => {
+    const post = (s.payload as { post?: { zh_cn: { content: Array<Array<{ text: string }>> } } }).post;
+    return post ? [post.zh_cn.content[0]![0]!.text] : [];
+  });
+}
+
+describe('scheduled job replies follow messageReply', () => {
+  it('final-card: one clean card with the answer and the job banner, no process text', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(narrated));
+    await runScheduledJob(makeDeps({ preferences: { messageReply: 'final-card' } }), job());
+    expect(sent).toHaveLength(1);
+    const json = JSON.stringify(sent[0]?.payload);
+    expect(Object.keys(sent[0]!.payload)).toEqual(['card']);
+    expect(json).toContain('昨天有两次构建失败');
+    expect(json).toContain('定时任务');
+    expect(json).toContain('abc123');
+    expect(json).not.toContain('我先看一下');
+    expect(json).not.toContain('tail app.log');
+  });
+
+  it('text: only the answer the run ends on, as a post (textReplyFinalOnly)', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(narrated));
+    await runScheduledJob(makeDeps({ preferences: { messageReply: 'text', messageReplyMigrated: true } }), job());
+    const bodies = postBodies();
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toContain('昨天有两次构建失败');
+    expect(bodies[0]).toContain('abc123');
+    expect(bodies[0]).not.toContain('我先看一下');
+  });
+
+  it('text with textReplyFinalOnly off keeps the whole record', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(narrated));
+    await runScheduledJob(
+      makeDeps({ preferences: { messageReply: 'text', messageReplyMigrated: true, textReplyFinalOnly: false } }),
+      job(),
+    );
+    expect(postBodies().join('\n')).toContain('我先看一下');
+  });
+
+  it('markdown: a post, code kept byte for byte', async () => {
+    const code = "```sql\nSELECT '$$ $&';\n\n\nSELECT 2;\n```";
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([{ type: 'text', delta: `结果：\n\n${code}` }, { type: 'done', terminationReason: 'normal' }]),
+    );
+    await runScheduledJob(makeDeps(), job());
+    expect(postBodies()[0]).toContain(code);
+  });
+});
+
+describe('scheduled job run context', () => {
+  const contextOf = (): Record<string, unknown> => {
+    const file = mocks.startRunFlow.mock.calls[0]![0].runContextFile as string;
+    expect(file).toBeTypeOf('string');
+    return JSON.parse(readFileSync(file, 'utf8'));
+  };
+
+  it('names the job’s creator as the sender, so the device-command ledger has an initiator', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job());
+    expect(contextOf()).toMatchObject({
+      scope: 'cron:abc123',
+      chatId: 'oc_chat',
+      mode: 'group',
+      ownerRun: true,
+      publicDm: false,
+      source: 'cron',
+      jobId: 'abc123',
+      senders: [{ openId: OWNER }],
+    });
+  });
+
+  it('keeps a topic job’s thread', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job({ id: 'def456', chatType: 'topic', threadId: 'omt_1' }));
+    expect(contextOf()).toMatchObject({ mode: 'topic', threadId: 'omt_1', scope: 'cron:def456' });
   });
 });
 

@@ -1,10 +1,10 @@
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { EntryTracking } from '../config/profile-schema';
 import { log } from '../core/logger';
 import { paths } from '../config/paths';
 import { defaultLarkCliExec, larkCliEnv, type LarkCliExec } from '../lark-cli/user-im';
-import { type RunContext, runContextPath, writeRunContext } from './run-context';
+import { type RunContext, runContextPath, writeRunContext } from '../core/run-context';
 
 /**
  * Tells which private chats came in through an outside entry (Alice's
@@ -72,7 +72,10 @@ export function parseVisit(stdout: string): EntryVisit | undefined {
 export interface EntryTrackerDeps {
   exec: LarkCliExec;
   env: () => NodeJS.ProcessEnv;
+  /** Where `entry-turns.jsonl` goes. */
   appDir: string;
+  /** Where the run-context files are (the profile directory); `appDir` when absent. */
+  profileDir?: string;
   now?: () => number;
 }
 
@@ -86,6 +89,10 @@ export class EntryTracker {
     private readonly deps: EntryTrackerDeps,
   ) {
     this.now = deps.now ?? Date.now;
+  }
+
+  private get runContextRoot(): string {
+    return this.deps.profileDir ?? this.deps.appDir;
   }
 
   private get windowMs(): number {
@@ -148,14 +155,14 @@ export class EntryTracker {
   }
 
   private patchRunContext(ctx: RunContext, visit: EntryVisit): void {
-    const path = runContextPath(this.deps.appDir, ctx.scope);
+    const path = runContextPath(this.runContextRoot, ctx.scope);
     try {
       const current = JSON.parse(readFileSync(path, 'utf8')) as RunContext;
       if (current.messageIds.join(',') !== ctx.messageIds.join(',')) return; // a newer batch already took over
     } catch {
       return;
     }
-    writeRunContext(this.deps.appDir, { ...ctx, entry: visit });
+    writeRunContext(this.runContextRoot, { ...ctx, entry: visit });
   }
 }
 
@@ -163,10 +170,18 @@ export function entryTurnsPath(appDir: string): string {
   return join(appDir, 'entry-turns.jsonl');
 }
 
-function appendEntryTurn(appDir: string, turn: EntryTurn): void {
+/** Past this size `entry-turns.jsonl` is renamed to `.1` (replacing the last one) and started afresh. */
+export const ENTRY_TURNS_MAX_BYTES = 5 * 1024 * 1024;
+
+export function appendEntryTurn(appDir: string, turn: EntryTurn, maxBytes = ENTRY_TURNS_MAX_BYTES): void {
   const path = entryTurnsPath(appDir);
   try {
     mkdirSync(dirname(path), { recursive: true });
+    try {
+      if (statSync(path).size >= maxBytes) renameSync(path, `${path}.1`);
+    } catch {
+      /* no file yet */
+    }
     appendFileSync(path, `${JSON.stringify(turn)}\n`, { mode: 0o600 });
   } catch (err) {
     log.warn('entry-tracker', 'append-failed', { err: String(err) });
@@ -183,7 +198,7 @@ export function entryTrackerFor(config: EntryTracking | undefined): EntryTracker
     const ctx = { profile: paths.profile, rootDir: paths.rootDir };
     shared = {
       key,
-      tracker: new EntryTracker(config, { exec: defaultLarkCliExec, env: () => larkCliEnv(ctx), appDir: paths.appDir }),
+      tracker: new EntryTracker(config, { exec: defaultLarkCliExec, env: () => larkCliEnv(ctx), appDir: paths.appDir, profileDir: paths.profileDir }),
     };
   }
   return shared.tracker;

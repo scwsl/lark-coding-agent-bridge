@@ -126,8 +126,8 @@ describe('reply delivery by mode', () => {
       const reply = h.channel.sent[0]!;
       expect(reply.chatId).toBe(chatId);
       expect(reply.options).toEqual({ replyTo: 'om_q', ...threaded });
-      expect(Object.keys(reply.content as object)).toEqual(['markdown']);
-      expect((reply.content as { markdown: string }).markdown).toContain(ANSWER);
+      expect(Object.keys(reply.content as object)).toEqual(['post']);
+      expect(bodyOf(reply.content)).toContain(ANSWER);
     }
 
     if (mode === 'cot') {
@@ -183,6 +183,12 @@ const narratedRun = (answer: string): AgentEvent[] => [
   { type: 'done', terminationReason: 'normal' },
 ];
 
+/** The body of a standalone reply: the post's `md` text, or a plain markdown body. */
+function bodyOf(content: unknown): string {
+  const c = content as { markdown?: string; post?: { zh_cn: { content: Array<Array<{ text: string }>> } } };
+  return c.post?.zh_cn.content.map((p) => p[0]!.text).join('\n') ?? c.markdown ?? '';
+}
+
 /** Run one message to the end; the markdown bodies sent as standalone replies, and the CoT requests. */
 async function replyTo(mode: Mode, runEvents: AgentEvent[], preferences: Record<string, unknown> = {}) {
   const h = await startHarness(mode, 'topic', { events: runEvents, preferences });
@@ -190,7 +196,7 @@ async function replyTo(mode: Mode, runEvents: AgentEvent[], preferences: Record<
   await waitFor(() => h.channel.reactions.some((r) => r.emoji === 'DONE'));
   await new Promise((resolve) => setTimeout(resolve, 80));
   return {
-    sent: h.channel.sent.map((s) => (s.content as { markdown: string }).markdown),
+    sent: h.channel.sent.map((s) => bodyOf(s.content)),
     cotBodies: h.cotRequests.map((r) => r.body).join('\n'),
   };
 }
@@ -254,7 +260,7 @@ describe('final-card mode', () => {
   it('posts the answer as markdown when Feishu refuses the card', async () => {
     const { h } = await run('topic', narratedRun(ANSWER), true);
     expect(h.channel.sent).toHaveLength(1);
-    const body = (h.channel.sent[0]!.content as { markdown: string }).markdown;
+    const body = bodyOf(h.channel.sent[0]!.content);
     expect(body).toContain(ANSWER);
     expect(body).not.toContain(NOTE);
   });

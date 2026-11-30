@@ -26,6 +26,11 @@ export interface AutoEffortPick {
   reason?: string;
   /** 任务体量: the size the run starts on, for the account pick. */
   size?: SizeHint;
+  /**
+   * Set when the run started without the rating: the size the rating gives
+   * when it lands (undefined if it never does), for the run's reservation.
+   */
+  lateSize?: Promise<SizeHint | undefined>;
 }
 
 export interface AutoEffortPlan {
@@ -138,9 +143,9 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
 
   // The run started without the rating: when it lands, it sets the rung the
   // conversation's next message starts from (the run keeps its own).
-  const applyLateRating = (allowed: number[], started: RungDecision): void => {
-    void rating.then((rated) => {
-      if (!rated || !picked) return;
+  const applyLateRating = (allowed: number[], started: RungDecision, sizeOf: (rated: ClassifierAnswer) => SizeHint): Promise<SizeHint | undefined> => {
+    return rating.then((rated) => {
+      if (!rated || !picked) return undefined;
       const next = decideRung({
         ladder,
         allowed,
@@ -157,6 +162,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         ...(rated.reason ? { reason: rated.reason } : {}),
         waitedMs: now() - startedAt,
       });
+      return sizeOf(rated);
     });
   };
 
@@ -179,6 +185,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         let reason: string | undefined;
         let scale: RatingScale | undefined;
         let late = false;
+        let lateSize: Promise<SizeHint | undefined> | undefined;
         if (liveProcess && current) {
           // The message goes to the process this scope still runs: it keeps its model and effort.
           decision = { rung: current.rung, downVotes: current.downVotes, via: 'stay' };
@@ -203,7 +210,14 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           if (!settled.done) {
             late = true;
             if (!current) log.info('auto-effort', 'rating-timeout', { scope, waitMs });
-            applyLateRating(allowed, decision);
+            lateSize = applyLateRating(allowed, decision, (answer) =>
+              preRunSize({
+                ...(answer.scale ? { scale: answer.scale } : {}),
+                effort: ladder[decision.rung]!.effort,
+                text,
+                ...(input.bigCommands?.() ? { bigCommands: input.bigCommands()! } : {}),
+              }),
+            );
           }
         }
         const rung = ladder[decision.rung]!;
@@ -239,6 +253,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           ...(from ? { from } : {}),
           ...(reason ? { reason } : {}),
           size,
+          ...(lateSize ? { lateSize } : {}),
         };
       } catch (err) {
         log.warn('auto-effort', 'pick-failed', { scope, err: String(err) });
@@ -263,4 +278,25 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
       store.set(scope, { rung: picked.rung, downVotes: picked.downVotes, ...record }, now());
     },
   };
+}
+
+/**
+ * The starting size of a run that is not rated (自动分级 off, or the model
+ * pinned with `/model`): a command known to start big work, and a short
+ * follow-up or a message for the process still running counting the
+ * conversation's last size.
+ */
+export function unratedSizeHint(input: {
+  texts: string[];
+  attachments: number;
+  liveProcess: boolean;
+  bigCommands?: () => Readonly<Record<string, TaskSize>> | undefined;
+}): SizeHint {
+  const text = input.texts.join('\n').trim();
+  const bigCommands = input.bigCommands?.();
+  return preRunSize({
+    text,
+    ...(bigCommands ? { bigCommands } : {}),
+    ...(isShortFollowUp(text, input.attachments) || input.liveProcess ? { continuation: true } : {}),
+  });
 }

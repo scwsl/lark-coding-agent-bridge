@@ -1,4 +1,5 @@
 import type { AgentEvent } from '../agent/types';
+import { getTextReplyFinalOnly, type AppConfig, type MessageReplyMode } from '../config/schema';
 import { stripBriefMarker } from '../session/brief-marker';
 import { stripNewSessionMarker } from '../session/smart-session';
 
@@ -435,4 +436,12 @@ export function answerTextOf(state: RunState | undefined): string | undefined {
     if (block?.kind === 'text') return block.content;
   }
   return undefined;
+}
+
+/**
+ * Replies posted once at the end that carry only the answer the run ends on:
+ * `final-card` always, `text` unless `textReplyFinalOnly` is off.
+ */
+export function answerOnlyReply(replyMode: MessageReplyMode, cfg: AppConfig): boolean {
+  return replyMode === 'final-card' || (replyMode === 'text' && getTextReplyFinalOnly(cfg));
 }
