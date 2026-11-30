@@ -12,7 +12,7 @@ import type {
 } from '@larksuite/channel';
 import { createLarkChannel, normalize } from '@larksuite/channel';
 import { mkdirSync } from 'node:fs';
-import { type RunContext, pruneLegacyRunContexts, pruneRunContexts, writeRunContext } from './run-context';
+import { type RunContext, pruneLegacyRunContexts, pruneRunContexts, writeRunContext } from '../core/run-context';
 import { entryTrackerFor } from './entry-tracker';
 import { dirname, join } from 'node:path';
 import { agentAccountName, startAgentWindowStagger } from '../agent/account';
@@ -39,6 +39,7 @@ import { withoutOffLocaleProgress } from '../card/progress-language';
 import { renderCard, renderTopicOpenerCard } from '../card/run-renderer';
 import type { RunCardRenderOptions } from '../card/run-renderer';
 import {
+  answerOnlyReply,
   backgroundLeft,
   finalAnswerState,
   finalizeIfRunning,
@@ -96,7 +97,6 @@ import {
   runActivity,
   scheduleWorkingReactionCleanup,
   sendCotDegradedNotice,
-  answerOnlyReply,
   sendFinalReply,
   sendMarkdownAsPosts,
   shouldOpenProgressStream,
@@ -2418,7 +2418,7 @@ async function submitBatchRun(
       texts: batch.map((m) => m.content ?? ''),
       attachments: attachments.length,
       liveProcess: executor.hasLiveProcess(scope),
-      ...(deps.profileDir && agentKind === 'claude'
+      ...(deps.profileDir
         ? { bigCommands: () => claudeAccountPool(deps.profileDir!).scheduler.bigCommands }
         : {}),
     });

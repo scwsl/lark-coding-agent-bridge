@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { log } from '../core/logger';
+import { log } from './logger';
 
 /**
  * Who started the current turn and from where, for tools the agent runs

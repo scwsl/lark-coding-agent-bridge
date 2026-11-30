@@ -8,7 +8,7 @@ import type { ActiveRuns } from '../runtime/active-runs';
 import type { SessionCatalog } from '../session/catalog';
 import type { SessionStore } from '../session/store';
 import type { WorkspaceStore } from '../workspace/store';
-import { writeRunContext } from '../bot/run-context';
+import { writeRunContext } from '../core/run-context';
 import { startRunFlow } from '../bot/run-flow';
 import { paths } from '../config/paths';
 import { describeMeetingError } from './manager';

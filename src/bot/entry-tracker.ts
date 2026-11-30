@@ -4,7 +4,7 @@ import type { EntryTracking } from '../config/profile-schema';
 import { log } from '../core/logger';
 import { paths } from '../config/paths';
 import { defaultLarkCliExec, larkCliEnv, type LarkCliExec } from '../lark-cli/user-im';
-import { type RunContext, runContextPath, writeRunContext } from './run-context';
+import { type RunContext, runContextPath, writeRunContext } from '../core/run-context';
 
 /**
  * Tells which private chats came in through an outside entry (Alice's

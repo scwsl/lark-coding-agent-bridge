@@ -16,7 +16,7 @@ import { renderCard } from '../card/run-renderer';
 import type { RunActivity, RunCardRenderOptions } from '../card/run-renderer';
 import { backgroundLeft, type Block, type RunState } from '../card/run-state';
 import { renderText } from '../card/text-renderer';
-import { getTextReplyFinalOnly, type AppConfig, type getMessageReplyMode, type MessageReplyMode, type ResolvedFinalCard } from '../config/schema';
+import type { getMessageReplyMode, ResolvedFinalCard } from '../config/schema';
 import { log } from '../core/logger';
 import type { RunHandle } from '../runtime/active-runs';
 import { larkErrorCode } from './card-patch-health';
@@ -397,14 +397,6 @@ async function recallStreamedMessage(
       err: err instanceof Error ? err.message : String(err),
     });
   }
-}
-
-/**
- * Replies posted once at the end that carry only the answer the run ends on:
- * `final-card` always, `text` unless `textReplyFinalOnly` is off.
- */
-export function answerOnlyReply(replyMode: MessageReplyMode, cfg: AppConfig): boolean {
-  return replyMode === 'final-card' || (replyMode === 'text' && getTextReplyFinalOnly(cfg));
 }
 
 export async function sendFinalReply(input: {

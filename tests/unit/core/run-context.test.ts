@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { pruneRunContexts, runContextPath, writeRunContext } from '../../../src/bot/run-context';
+import { pruneRunContexts, runContextPath, writeRunContext } from '../../../src/core/run-context';
 
 describe('run context file', () => {
   let saved: string | undefined;

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntryTracker, appendEntryTurn, entryTurnsPath, parseVisit, visitQuerySql } from '../../../src/bot/entry-tracker';
-import { type RunContext, runContextPath, writeRunContext } from '../../../src/bot/run-context';
+import { type RunContext, runContextPath, writeRunContext } from '../../../src/core/run-context';
 import { normalizeProfileConfig } from '../../../src/config/profile-schema';
 
 const ok = (rows: unknown[]) => JSON.stringify({ ok: true, identity: 'user', data: rows });
