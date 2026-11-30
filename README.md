@@ -522,7 +522,7 @@ When all that follows the last tool call is a short sign-off (under 40 character
 
 To get the full record back (the notes, plus tool lines while tool-call display is on), set the profile's `preferences.textReplyFinalOnly` to `false`. Config file only (restart the profile after editing). The setting covers plain text mode only: for COT mode's final answer see above; card and markdown modes are unchanged.
 
-**Result card** (`messageReply: "final-card"`, 「结果卡片」 in `/config`): like plain text mode, nothing is posted while the run works, only the Typing reaction. When it is done, one non-streaming card goes out holding only the final answer, cut the same way as in plain text mode. There is no stop button, clock, tool block or reasoning on it, no Agent / Model / Usage / Sponsor byline, and no new-conversation or account-switch notice.
+**Result card** (`messageReply: "final-card"`, 「结果卡片」 in `/config`): like plain text mode, nothing is posted while the run works, only the Typing reaction. When it is done, one non-streaming card goes out holding only the final answer, cut the same way as in plain text mode. There is no stop button, clock, tool block or reasoning on it, no Agent / Model / Usage / Sponsor byline, and no new-conversation or account-switch notice. When the answer holds code (more than a short one-liner), the card is followed by a rich-text message with only the code (native copy icon), and the card shows a pointer line in its place.
 
 - A short answer (6 lines or fewer, no table) has no header bar and reads like a message.
 - A long answer (more than 6 lines, or a table) gets a header bar titled with the answer's topic, not the bot's name (the sender line already shows that):

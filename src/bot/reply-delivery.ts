@@ -193,12 +193,14 @@ export async function deliverCodeNatively(input: {
   state: RunState;
   locale: Locale;
   updateCard?: (state: RunState) => Promise<void>;
+  /** Post only the code blocks even when the answer has no table (the `final-card` mode keeps the answer on its card). */
+  codeOnly?: boolean;
 }): Promise<'answer' | 'code' | 'none'> {
   const { state, scope } = input;
   if (state.terminal !== 'done') return 'none';
   const answer = answerFrom(state.blocks, answerStart(state.blocks));
   if (!hasCodeBlock(answer)) return 'none';
-  const as = input.updateCard && !hasMarkdownTable(answer) ? 'answer' : 'code';
+  const as = input.updateCard && !input.codeOnly && !hasMarkdownTable(answer) ? 'answer' : 'code';
   if (as === 'code' && codeBlocksAllShort(answer)) {
     log.info('outbound', 'code-post-skipped', { scope, reason: 'short' });
     return 'none';
@@ -482,13 +484,15 @@ async function sendFinalCard(
   const pref: ResolvedFinalCard = input.finalCard ?? { headerTemplate: 'violet', footer: false };
   const meta = input.cardRenderOptions.meta;
   const locale = input.cardRenderOptions.locale;
-  const card = renderFinalCard(input.state, {
-    botName: meta?.title ?? '',
-    headerTemplate: pref.headerTemplate,
-    ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
-    ...(pref.footer && meta?.model ? { footerModel: meta.model } : {}),
-    ...(locale ? { locale } : {}),
-  });
+  const cardOf = (state: RunState): object | undefined =>
+    renderFinalCard(state, {
+      botName: meta?.title ?? '',
+      headerTemplate: pref.headerTemplate,
+      ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
+      ...(pref.footer && meta?.model ? { footerModel: meta.model } : {}),
+      ...(locale ? { locale } : {}),
+    });
+  const card = cardOf(input.state);
   if (!card) {
     log.info('outbound', 'skip-empty', { scope: input.scope, mode: input.replyMode });
     return;
@@ -507,6 +511,24 @@ async function sendFinalCard(
     if (result) {
       requireMessageReceipt(result, 'final-card');
       log.info('outbound', 'sent', outboundLogFields(input, 'final-card', body, result));
+      const messageId = result.messageId;
+      if (messageId) {
+        // A card's code blocks have no copy icon: its code follows as a post
+        // and the card points down at it.
+        await deliverCodeNatively({
+          channel: input.channel,
+          chatId: input.chatId,
+          scope: input.scope,
+          sendOpts: input.sendOpts,
+          state: input.state,
+          locale: locale ?? 'zh',
+          codeOnly: true,
+          updateCard: async (state) => {
+            const moved = cardOf(state);
+            if (moved) await input.channel.updateCard(messageId, moved);
+          },
+        });
+      }
       return;
     }
   } else {
