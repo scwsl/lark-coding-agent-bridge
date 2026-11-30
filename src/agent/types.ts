@@ -173,6 +173,12 @@ export interface AgentRunOptions {
    * account pick and the run's reservation; see `claude/task-size.ts`.
    */
   sizeHint?: SizeHint;
+  /**
+   * The size the rating gave after the run had already started (a follow-up
+   * does not wait for it): booked on the run's reservation when it lands, if
+   * it is bigger. Resolves undefined when there is none.
+   */
+  lateSizeHint?: Promise<SizeHint | undefined>;
   /** Runs of the same scheduled job share it: their past cost sizes the next one. */
   sizeKey?: string;
 }

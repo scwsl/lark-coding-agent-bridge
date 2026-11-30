@@ -74,7 +74,8 @@ import { resolveAppSecret } from '../config/secret-resolver';
 import { tmpdir } from 'node:os';
 import { AutoEffortStore, resolveAutoEffort } from '../agent/auto-effort';
 import { claudeAccountPool } from '../agent/claude/accounts';
-import { autoEffortByline, startAutoEffort, type AutoEffortPick, type AutoEffortPlan } from './auto-effort-flow';
+import { autoEffortByline, startAutoEffort, unratedSizeHint, type AutoEffortPick, type AutoEffortPlan } from './auto-effort-flow';
+import type { SizeHint } from '../agent/claude/task-size';
 import { overloadCard } from '../card/templates';
 import { botOwnersOf, BotOverloadGuard, isBotOnlyBatch, isOverloadExempt } from './bot-overload';
 import { fireAndForget } from '../core/fire-and-forget';
@@ -2402,6 +2403,15 @@ async function submitBatchRun(
   // Alice entry: looked up after the turn starts, so it never delays the reply.
   if (runContextFile) entryTrackerFor(controls.profileConfig.access.entryTracking)?.tagTurn(runContext);
   const runSubmittedAt = Date.now();
+  const unratedSize = (): SizeHint =>
+    unratedSizeHint({
+      texts: batch.map((m) => m.content ?? ''),
+      attachments: attachments.length,
+      liveProcess: executor.hasLiveProcess(scope),
+      ...(deps.profileDir && agentKind === 'claude'
+        ? { bigCommands: () => claudeAccountPool(deps.profileDir!).scheduler.bigCommands }
+        : {}),
+    });
   const flow = await startRunFlow({
     scopeId: scope,
     scope: scopeContext,
@@ -2436,8 +2446,10 @@ async function submitBatchRun(
     ...(firstMsg.senderName ? { actorName: firstMsg.senderName } : {}),
     ...(knowledgeDedupe ? { knowledge: knowledgeDedupe } : {}),
     ...(gate ? { gate } : {}),
+    // 任务体量 does not depend on the rating: a pinned model, or 自动分级 off,
+    // still sizes the run by its command and by whether it continues a conversation.
     ...(modelPin
-      ? { pickLevel: async () => ({ model: modelPin.model }) }
+      ? { pickLevel: async () => ({ model: modelPin.model, sizeHint: unratedSize() }) }
       : autoEffortPlan
       ? {
           pickLevel: async (resumeFrom: string | undefined) => {
@@ -2447,11 +2459,12 @@ async function submitBatchRun(
                   model: run.autoPicked.model,
                   effort: run.autoPicked.effort,
                   ...(run.autoPicked.size ? { sizeHint: run.autoPicked.size } : {}),
+                  ...(run.autoPicked.lateSize ? { lateSizeHint: run.autoPicked.lateSize } : {}),
                 }
-              : undefined;
+              : { sizeHint: unratedSize() };
           },
         }
-      : {}),
+      : { pickLevel: async () => ({ sizeHint: unratedSize() }) }),
     onBackgroundTurn: (turn) => run.deliverBackgroundTurn?.(turn) ?? Promise.resolve(),
     observability: {
       profile: controls.profile,

@@ -7,7 +7,7 @@ vi.mock('../../../src/agent/auto-effort', async (importOriginal) => {
 });
 
 import { AutoEffortStore, resolveAutoEffort } from '../../../src/agent/auto-effort';
-import { autoEffortByline, startAutoEffort, type StartAutoEffortInput } from '../../../src/bot/auto-effort-flow';
+import { autoEffortByline, startAutoEffort, unratedSizeHint, type StartAutoEffortInput } from '../../../src/bot/auto-effort-flow';
 
 const settings = resolveAutoEffort({ enabled: true })!;
 
@@ -172,6 +172,36 @@ describe('startAutoEffort rating wait', () => {
     expect(await plan(store, { texts: ['继续'] }).pick('sess-1', false)).toMatchObject({ label: 'xhigh', via: 'stay' });
   });
 
+  it('hands a late rating\'s size on, for the run that started without it', async () => {
+    const store = new AutoEffortStore();
+    store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
+    const slow = deferred<{ rung: number; scale?: { subagents: number } }>();
+    classifyMock.mockReturnValue(slow.promise);
+    const p = plan(store, { texts: ['把三个区的账户调度评估全部并行重跑一遍'] });
+    const a = await p.pick('sess-1', false);
+    expect(a?.size?.size).toBe('S');
+    expect(a?.lateSize).toBeDefined();
+    slow.resolve({ rung: 1, scale: { subagents: 6 } });
+    await expect(a!.lateSize).resolves.toMatchObject({ size: 'XL' });
+  });
+
+  it('has no late size when the rating was waited for or never arrives', async () => {
+    const store = new AutoEffortStore();
+    classifyMock.mockResolvedValue({ rung: 1, scale: { subagents: 6 } });
+    const p = plan(store);
+    const a = await p.pick(undefined, false);
+    expect(a?.size?.size).toBe('XL');
+    expect(a?.lateSize).toBeUndefined();
+
+    const store2 = new AutoEffortStore();
+    store2.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
+    const failing = deferred<undefined>();
+    classifyMock.mockReturnValue(failing.promise);
+    const b = await plan(store2).pick('sess-1', false);
+    failing.resolve(undefined);
+    await expect(b!.lateSize).resolves.toBeUndefined();
+  });
+
   it('keeps the outcome when the late rating lands after the run ended', async () => {
     const store = new AutoEffortStore();
     store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
@@ -221,5 +251,23 @@ describe('startAutoEffort Fable quota', () => {
     expect((await room.pick(undefined, false))?.label).toBe('fable');
     const unknown = plan(store, { texts, windowUsed: () => undefined });
     expect((await unknown.pick(undefined, false))?.label).toBe('fable');
+  });
+});
+
+describe('unratedSizeHint (no rating: 自动分级 off, or the model is pinned)', () => {
+  it('sizes a known big command', () => {
+    expect(unratedSizeHint({ texts: ['/jira-dev ANTELOPE-1'], attachments: 0, liveProcess: false })).toMatchObject({ size: 'L' });
+  });
+
+  it('marks a short follow-up, or a message for the live process, as a continuation', () => {
+    expect(unratedSizeHint({ texts: ['继续'], attachments: 0, liveProcess: false }).continuation).toBe(true);
+    expect(unratedSizeHint({ texts: ['把这个脚本整个重构一下，再补测试和文档说明'], attachments: 0, liveProcess: true }).continuation).toBe(true);
+    expect(unratedSizeHint({ texts: ['把这个脚本整个重构一下，再补测试和文档说明'], attachments: 0, liveProcess: false }).continuation).toBeUndefined();
+  });
+
+  it('takes the extra big commands', () => {
+    expect(
+      unratedSizeHint({ texts: ['/my-job x'], attachments: 0, liveProcess: false, bigCommands: () => ({ '/my-job': 'XL' }) }).size,
+    ).toBe('XL');
   });
 });

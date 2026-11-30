@@ -215,6 +215,13 @@ export class SizeTracker {
     return Math.max(this.reserveOf(this.size), this.spentUsd / RESERVE_TOP_UP_SHARE);
   }
 
+  /** A size that came in after the run started (a late rating); the new size when it is bigger than the old one. */
+  raiseTo(size: TaskSize): TaskSize | undefined {
+    if (sizeRank(size) <= sizeRank(this.size)) return undefined;
+    this.size = size;
+    return size;
+  }
+
   /** A tool call started; the new size when it outgrew the old one. */
   onToolUse(name: string): TaskSize | undefined {
     this.work.tools += 1;
