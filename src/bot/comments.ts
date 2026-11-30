@@ -9,11 +9,13 @@ import type { AgentAdapter, AgentEvent } from '../agent/types';
 import { getAgentStopGraceMs } from '../config/schema';
 import type { Controls } from '../commands/types';
 import { resolveAppPaths } from '../config/app-paths';
+import { paths } from '../config/paths';
 import { log } from '../core/logger';
 import { evaluateRunPolicy } from '../policy/run-policy';
 import { resolveWorkingDirectory } from '../policy/workspace';
 import { RunRejected } from '../runtime/errors';
 import type { ActiveRuns } from '../runtime/active-runs';
+import { writeRunContext } from './run-context';
 import { recordRunSessionEvent } from './run-flow';
 import type { RunExecutor } from '../runtime/run-executor';
 import type { SessionCatalog } from '../session/catalog';
@@ -267,8 +269,23 @@ export async function handleCommentMention(deps: CommentDeps): Promise<void> {
             larkChannelHome: resolveAppPaths({ rootDir: dirname(controls.configPath), profile: controls.profile }).rootDir,
             workspace: cwdRealpath,
           });
+      // Who the run is for, for scripts it runs (the device-command ledger).
+      const commentOwnerRun = isCreator(controls, evt.operator.openId);
+      const runContextFile = writeRunContext(paths.profileDir, {
+        scope: runScopeId,
+        chatId: '',
+        mode: 'group',
+        chatName: '云文档评论',
+        senders: [{ openId: evt.operator.openId, type: 'user' }],
+        ownerRun: commentOwnerRun,
+        publicDm: false,
+        messageIds: [],
+        updatedAt: new Date().toISOString(),
+        source: 'comment',
+      });
       const execution = await deps.executor.submit({
         scopeId: runScopeId,
+        ...(runContextFile ? { runContextFile } : {}),
         policy,
         sessionId,
         threadId,

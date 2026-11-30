@@ -491,7 +491,7 @@ Web 控制台「配置」页有「课堂精练」卡片：显示目标仓库、�
 
 - **时间写法**：标准 5 字段 cron（分 时 日 月 周，支持列表、区间和 `*/步长`）、`@hourly` / `@daily` / `@weekly` / `@monthly` 别名，以及一次性的 `in <时长>` 和 `at <时刻>`。全部按宿主机本地时区计算。`|` 用来分隔时间和任务内容。
 - **每个任务独立 scope**：任务跑在自己的会话 scope（`cron:<id>`）里，工作目录取创建时的当前目录，不会和聊天本身的会话互相干扰。加 `--continue` 可以让多次运行复用同一个会话，默认每次都是新会话。
-- **结果投递**：结果以一条完成后的消息发出（卡片或 markdown，跟随 `/config`），不是实时流——任务触发时不一定有人在看。在话题里创建的任务会回到那个话题里。
+- **结果投递**：结果以一条完成后的消息发出，样式跟随 `/config` 的回复方式（完整卡片、结果卡片、纯文本、markdown）：结果卡片和纯文本（`textReplyFinalOnly` 开着时）只发最终答案、不带过程说明，任务名和计划作为题头；不是实时流——任务触发时不一定有人在看。运行时 `LARK_CHANNEL_RUN_CONTEXT` 指向一份上下文文件，发起人是任务创建者（设备指令台账据此记录）。在话题里创建的任务会回到那个话题里。
 - **权限**：`/cron` 仅管理员可用，并且每次触发都会重新校验创建者的权限——把某人移出名单，他留下的任务也会随之停摆。任务只能在创建它的会话里管理。
 - **触发时机**：只有持有该 profile 的进程会 tick 调度器，所以任务不会重复触发；bridge 没在跑的时候不会执行。错过超过 6 小时的 cron 触发会跳过而不是补跑（笔记本睡过 09:00、10:00 醒来仍会执行）；一次性任务即使迟到也一定会执行。
 - **失败处理**：失败会在会话里报出来，连续失败 5 次自动暂停任务，`/cron resume <id>` 恢复并清空失败计数。
@@ -638,6 +638,8 @@ bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、�
 | `~/.lark-channel/profiles/<profile>/knowledge/` | 记忆与 skills（可作为 git 仓库同步） |
 | `~/.lark-channel/profiles/<profile>/skill-libraries/` | 共享 skill 库的只读镜像（`/skills lib`） |
 | `~/.lark-channel/profiles/<profile>/jobs.json` | 定时任务（`/cron`） |
+| `~/.lark-channel/profiles/<profile>/run-context/<16 位十六进制>.json` | 每个会话 scope 一份「本轮谁发起」的上下文（`LARK_CHANNEL_RUN_CONTEXT` 指向它，0600，目录 0700）；启动时清掉 7 天没动过的，旧版放在 `~/.lark-channel/run-context/` 的也一并清理 |
+| `~/.lark-channel/entry-turns.jsonl` | 入口来访记录；超过 5 MB 改名为 `.1` 重新开始 |
 | `~/.lark-channel/profiles/<profile>/workspaces.json` | 当前和命名工作空间绑定 |
 | `~/.lark-channel/profiles/<profile>/secrets.enc` | profile 本地加密 secret |
 | `~/.lark-channel/profiles/<profile>/lark-cli/` | 当前 profile 的 lark-cli 目录 |

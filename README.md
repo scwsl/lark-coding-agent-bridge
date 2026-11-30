@@ -491,7 +491,7 @@ Refs that arrive from chat are validated before they reach git, so a message can
 
 - **Schedule syntax**: standard 5-field cron (`minute hour day-of-month month day-of-week`, with lists, ranges and `*/step`), the `@hourly` / `@daily` / `@weekly` / `@monthly` aliases, plus `in <duration>` and `at <time>` for one-shots. Everything is evaluated in the host machine's local timezone. `|` separates the schedule from the task.
 - **One scope per job**: a job runs under its own session scope (`cron:<id>`) in the working directory that was current when it was created, so it never collides with the chat's own session. `--continue` reuses one conversation across fires; the default starts fresh each time.
-- **Delivery**: the result arrives as one finished message (card or markdown, following `/config`) rather than a live stream — nobody is necessarily watching when a job starts. A job created in a topic replies inside that topic.
+- **Delivery**: the result arrives as one finished message in the reply style set in `/config` (full card, result card, plain text, markdown) — result card and plain text (with `textReplyFinalOnly` on) carry only the final answer, with the job name and schedule as a banner — rather than a live stream — nobody is necessarily watching when a job starts. A job created in a topic replies inside that topic. While it runs, `LARK_CHANNEL_RUN_CONTEXT` points at a context file naming the job's creator as the initiator (the device-command ledger reads it).
 - **Access**: `/cron` is admin-only, and the creator's access is re-checked on every fire — revoking someone's access also disarms the jobs they left behind. Jobs are managed only from the chat that owns them.
 - **Timing**: only the process hosting the profile ticks the scheduler, so a job never double-fires; nothing runs while the bridge is down. A cron fire missed by more than 6 hours is skipped rather than replayed (a laptop that slept through 09:00 and woke at 10:00 still runs it); a one-shot always fires, even late.
 - **Failures**: a failed run is reported in the chat, and five consecutive failures disable the job. `/cron resume <id>` re-arms it and clears the streak.
@@ -615,6 +615,8 @@ The legacy `sandbox` block is no longer read: a profile with `sandbox` but no `p
 | `~/.lark-channel/profiles/<profile>/knowledge/` | Memory and skills (optionally a git repo) |
 | `~/.lark-channel/profiles/<profile>/skill-libraries/` | Read-only mirrors of shared skill libraries (`/skills lib`) |
 | `~/.lark-channel/profiles/<profile>/jobs.json` | Scheduled jobs (`/cron`) |
+| `~/.lark-channel/profiles/<profile>/run-context/<16 hex>.json` | One file per conversation scope saying who started the turn (`LARK_CHANNEL_RUN_CONTEXT` points at it; 0600, directory 0700); files untouched for 7 days are removed at start-up, as are leftovers of the old `~/.lark-channel/run-context/` |
+| `~/.lark-channel/entry-turns.jsonl` | Entry-visit log; renamed to `.1` and restarted past 5 MB |
 | `~/.lark-channel/profiles/<profile>/workspaces.json` | Current and named workspace bindings |
 | `~/.lark-channel/profiles/<profile>/secrets.enc` | Profile-local encrypted secrets |
 | `~/.lark-channel/profiles/<profile>/lark-cli/` | Profile-local lark-cli directory |

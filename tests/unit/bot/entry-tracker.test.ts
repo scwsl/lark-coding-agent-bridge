@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EntryTracker, entryTurnsPath, parseVisit, visitQuerySql } from '../../../src/bot/entry-tracker';
+import { EntryTracker, appendEntryTurn, entryTurnsPath, parseVisit, visitQuerySql } from '../../../src/bot/entry-tracker';
 import { type RunContext, runContextPath, writeRunContext } from '../../../src/bot/run-context';
 import { normalizeProfileConfig } from '../../../src/config/profile-schema';
 
@@ -93,5 +93,15 @@ describe('entry tracker', () => {
     expect(pick({ miaodaAppId: 'app_17jnuzasv3e', windowMinutes: 90 })).toEqual({ miaodaAppId: 'app_17jnuzasv3e', windowMinutes: 90 });
     expect(pick({ miaodaAppId: 'cli_x' })).toBeUndefined();
     expect(pick({ miaodaAppId: 'app_x', table: 'x;y', windowMinutes: 0 })).toEqual({ miaodaAppId: 'app_x' });
+  });
+
+  it('rotates entry-turns.jsonl to .1 once it is over the size limit', () => {
+    const turn = { at: 't', scope: 's', chatId: 'c', openId: 'ou_a', ownerRun: false, source: 'alice', visitedAt: 'v', messageIds: [] };
+    appendEntryTurn(dir, turn, 200);
+    appendEntryTurn(dir, turn, 200);
+    expect(existsSync(`${entryTurnsPath(dir)}.1`)).toBe(false);
+    appendEntryTurn(dir, { ...turn, scope: 'third' }, 200);
+    expect(readFileSync(`${entryTurnsPath(dir)}.1`, 'utf8').trim().split('\n')).toHaveLength(2);
+    expect(readFileSync(entryTurnsPath(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l).scope)).toEqual(['third']);
   });
 });

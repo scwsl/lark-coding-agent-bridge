@@ -12,7 +12,7 @@ import type {
 } from '@larksuite/channel';
 import { createLarkChannel, normalize } from '@larksuite/channel';
 import { mkdirSync } from 'node:fs';
-import { type RunContext, writeRunContext } from './run-context';
+import { type RunContext, pruneLegacyRunContexts, pruneRunContexts, writeRunContext } from './run-context';
 import { entryTrackerFor } from './entry-tracker';
 import { dirname, join } from 'node:path';
 import { agentAccountName, startAgentWindowStagger } from '../agent/account';
@@ -66,7 +66,6 @@ import {
   getShowToolCalls,
   getSmartSession,
   getFinalCardPreference,
-  getTextReplyFinalOnly,
   getWorktreeCleanupIdleDays,
   resolveBotOverload,
 } from '../config/schema';
@@ -97,6 +96,7 @@ import {
   runActivity,
   scheduleWorkingReactionCleanup,
   sendCotDegradedNotice,
+  answerOnlyReply,
   sendFinalReply,
   sendMarkdownAsPosts,
   shouldOpenProgressStream,
@@ -537,6 +537,14 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     deps.appPaths?.profileDir ? join(deps.appPaths.profileDir, 'auto-effort.json') : undefined,
   );
   await autoEfforts.load();
+  // Run-context files (one per scope, rewritten each batch): drop the ones a
+  // week stale, and the old shared directory's leftovers.
+  {
+    const profileDir = deps.appPaths?.profileDir ?? paths.profileDir;
+    const rootDir = paths.rootDir;
+    const removed = pruneRunContexts(profileDir) + pruneLegacyRunContexts(rootDir);
+    if (removed > 0) log.info('run-context', 'pruned', { removed });
+  }
   // 指定模型: `/model sonnet …` pins a topic's model, on disk across restarts.
   const modelPins = new ModelPinStore(
     deps.appPaths?.profileDir ? join(deps.appPaths.profileDir, 'model-pins.json') : undefined,
@@ -2399,7 +2407,7 @@ async function submitBatchRun(
     messageIds: batch.map((m) => m.messageId),
     updatedAt: new Date().toISOString(),
   };
-  const runContextFile = writeRunContext(paths.appDir, runContext);
+  const runContextFile = writeRunContext(paths.profileDir, runContext);
   // Alice entry: looked up after the turn starts, so it never delays the reply.
   if (runContextFile) entryTrackerFor(controls.profileConfig.access.entryTracking)?.tagTurn(runContext);
   const runSubmittedAt = Date.now();
@@ -3604,14 +3612,6 @@ function withResumedNote(card: object, at: number, locale: Locale | undefined): 
 }
 
 const BACKGROUND_TURN_PREFIX = '（后台任务有了新进展）\n\n';
-
-/**
- * Replies posted once at the end that carry only the answer the run ends on:
- * `final-card` always, `text` unless `textReplyFinalOnly` is off.
- */
-function answerOnlyReply(replyMode: MessageReplyMode, cfg: AppConfig): boolean {
-  return replyMode === 'final-card' || (replyMode === 'text' && getTextReplyFinalOnly(cfg));
-}
 
 /**
  * The reply state for a background turn, or undefined when it has nothing to

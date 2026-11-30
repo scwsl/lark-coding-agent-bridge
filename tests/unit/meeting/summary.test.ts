@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ startRunFlow: vi.fn() }));
@@ -114,6 +115,17 @@ describe('summarizeEndedMeeting', () => {
     expect(d.sent[0]?.to).toBe('oc_team');
     expect(String((d.sent[0]?.input as { markdown: string }).markdown)).toContain('会议纪要 · 周会');
     expect(String((d.sent[0]?.input as { markdown: string }).markdown)).toContain('周五上线');
+  });
+
+  it('gives the run a context file, for the device-command ledger', async () => {
+    const d = deps(cfg({ summaryOnEnd: true }), 'oc_team', 'ou_owner');
+    await summarizeEndedMeeting(d.args);
+    const file = mocks.startRunFlow.mock.calls[0]![0].runContextFile as string;
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({
+      source: 'meeting',
+      chatId: 'oc_team',
+      senders: [{ openId: 'ou_owner' }],
+    });
   });
 
   it('falls back to the bot owner DM when there is no origin chat (console join)', async () => {

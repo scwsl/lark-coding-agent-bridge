@@ -8,7 +8,9 @@ import type { ActiveRuns } from '../runtime/active-runs';
 import type { SessionCatalog } from '../session/catalog';
 import type { SessionStore } from '../session/store';
 import type { WorkspaceStore } from '../workspace/store';
+import { writeRunContext } from '../bot/run-context';
 import { startRunFlow } from '../bot/run-flow';
+import { paths } from '../config/paths';
 import { describeMeetingError } from './manager';
 import type { MeetingSession } from './session';
 import type { MeetingSummaryTarget } from '../config/profile-schema';
@@ -296,6 +298,20 @@ async function runMeetingAgent(
   const { session, controls } = deps;
   const scopeId = meetingScopeId(session.meetingId);
   const capability = agentCapability(controls.profileConfig);
+  // Who the run is for, for scripts it runs (the device-command ledger): a
+  // meeting run acts as the bot owner (see `actorId` below).
+  const runContextFile = writeRunContext(paths.profileDir, {
+    scope: scopeId,
+    chatId: session.originChatId ?? '',
+    mode: 'group',
+    chatName: '会议',
+    senders: [{ openId: controls.botOwnerId ?? 'meeting', type: 'user' }],
+    ownerRun: Boolean(controls.botOwnerId),
+    publicDm: false,
+    messageIds: [],
+    updatedAt: new Date().toISOString(),
+    source: 'meeting',
+  });
   const result = await startRunFlow({
     scopeId,
     scope: {
@@ -315,6 +331,7 @@ async function runMeetingAgent(
     workspaces: deps.workspaces,
     executor: deps.executor,
     now: Date.now(),
+    ...(runContextFile ? { runContextFile } : {}),
     observability: {
       profile: controls.profile,
       agent: capability.agentId,
