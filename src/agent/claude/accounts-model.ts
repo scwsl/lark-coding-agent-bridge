@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { type KeystorePaths } from '../../config/keystore';
 import type { SchedulingConfig } from './accounts-scheduling';
+import type { TaskSize } from './task-size';
 
 export const DEFAULT_ACCOUNT_ID = 'default';
 /** How long a refusal benches an account when the CLI did not say when it resets. */
@@ -79,6 +80,12 @@ export interface ClaudeAccountEntry {
    * including the reply card's `Sponsor:` line, keeps `label`.
    */
   nicknames?: Nicknames;
+  /**
+   * The biggest run the account takes (任务体量, `task-size.ts`): bigger runs
+   * do not start on it, and a run that grows past it leaves at the next quiet
+   * point — unless no other account can take it. Unset: any size.
+   */
+  maxTaskSize?: TaskSize;
 }
 
 /**
@@ -169,6 +176,8 @@ export interface PickedAccount {
   label?: string;
   /** The owner's private names by mood; see {@link ClaudeAccountEntry.nicknames}. */
   nicknames?: Nicknames;
+  /** See {@link ClaudeAccountEntry.maxTaskSize}. */
+  maxTaskSize?: TaskSize;
   /** Extra environment for the claude process: the account's token. Empty for the CLI's own login. */
   env: Record<string, string>;
 }

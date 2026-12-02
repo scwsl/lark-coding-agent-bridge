@@ -3,6 +3,7 @@ import { removeSecret, setSecret } from '../../config/keystore';
 import { writeFileAtomic } from '../../platform/atomic-write';
 import { withFileLock } from '../../platform/file-lock';
 import { parseSchedulingConfig } from './accounts-scheduling';
+import { TASK_SIZES, type TaskSize } from './task-size';
 import { type ClaudeAccountEntry, type ClaudeAccountsConfig, type ClaudeAccountsPaths, DEFAULT_ACCOUNT_ID, DEFAULT_LINES, type LineBoost, NICKNAME_MOODS, type NicknameMood, type Nicknames, type SwitchLines, WINDOW_KINDS, type WindowKind, accountSecretId, isPausedEntry, isValidAccountId, isValidLine, parseNicknames } from './accounts-model';
 
 export function defaultAccountsConfig(): ClaudeAccountsConfig {
@@ -41,13 +42,14 @@ export function parseAccountsConfig(text: string): ClaudeAccountsConfig {
   const seen = new Set<string>();
   for (const item of Array.isArray(raw.accounts) ? raw.accounts : []) {
     if (!item || typeof item !== 'object') continue;
-    const { id, label, lines, boost, pausedUntil, nicknames } = item as {
+    const { id, label, lines, boost, pausedUntil, nicknames, maxTaskSize } = item as {
       id?: unknown;
       label?: unknown;
       nicknames?: unknown;
       lines?: unknown;
       boost?: unknown;
       pausedUntil?: unknown;
+      maxTaskSize?: unknown;
     };
     if (typeof id !== 'string' || !isValidAccountId(id) || seen.has(id)) continue;
     seen.add(id);
@@ -61,6 +63,7 @@ export function parseAccountsConfig(text: string): ClaudeAccountsConfig {
       ...(raised ? { boost: raised } : {}),
       ...(typeof pausedUntil === 'number' && Number.isFinite(pausedUntil) ? { pausedUntil } : {}),
       ...(private_ ? { nicknames: private_ } : {}),
+      ...((TASK_SIZES as readonly unknown[]).includes(maxTaskSize) ? { maxTaskSize: maxTaskSize as TaskSize } : {}),
     });
   }
   if (!seen.has(DEFAULT_ACCOUNT_ID)) accounts.unshift({ id: DEFAULT_ACCOUNT_ID });

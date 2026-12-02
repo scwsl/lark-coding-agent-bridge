@@ -158,6 +158,7 @@ export function accountRows(
       ready: pool.underLinesAt(account.id, now) <= now,
       boosted: pool.isBoosted(account.id, now),
       score: switchScore(windows, known, now),
+      ...(account.maxTaskSize ? { maxTaskSize: account.maxTaskSize } : {}),
     };
   });
 }
@@ -204,7 +205,7 @@ export function accountsTable(rows: AccountRow[]): string {
   for (const row of rows) {
     const five = row.windows.five_hour;
     const week = row.windows.seven_day;
-    const role = row.index === 0 ? '主' : `备 ${row.index}`;
+    const role = (row.index === 0 ? '主' : `备 ${row.index}`) + (row.maxTaskSize ? `，只接 ≤${row.maxTaskSize} 任务` : '');
     out.push(
       `| ${row.next ? '✅ ' : ''}**${row.name}**（${role}，${row.id}） | ${windowCell(five, formatHoursMinutes)} | ${windowCell(week, formatDaysHours)} | ${lineCell(five)} / ${lineCell(week)}${row.boosted ? '（临时）' : ''} | ${Math.round(row.score * 100)} | ${stateCell(row)} |`,
     );

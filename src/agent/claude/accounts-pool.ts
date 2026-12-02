@@ -11,7 +11,7 @@ import { type AccountQuotaState, type ClaudeAccountEntry, type ClaudeAccountsCon
 import { switchToAccount, withMain } from './accounts-config';
 import { type AccountWindowView, STICKY_MARGIN, switchScore, windowsKnown, withCap } from './accounts-score';
 import { AccountScheduler } from './accounts-scheduling';
-import { type TaskSize, isBigSize } from './task-size';
+import { type TaskSize, isBigSize, sizeRank } from './task-size';
 
 export interface ClaudeAccountPoolOptions {
   paths: ClaudeAccountsPaths;
@@ -252,6 +252,42 @@ export class ClaudeAccountPool {
       sessionId?: string;
       round?: 'ready' | 'runnable' | 'any';
     } = {},
+  ): { account: PickedAccount | undefined; borrow: boolean } {
+    // Accounts that do not take runs this big sit out — unless nothing else can run it.
+    const tooBig = this.tooBigFor(size);
+    if (tooBig.size > 0) {
+      // Never a refused account over it: the last round (soonest refusal end) waits for the fallback.
+      const round = opts.round === 'ready' ? 'ready' : 'runnable';
+      const picked = this.pickForSize(size, { ...opts, round, exclude: new Set([...(opts.exclude ?? []), ...tooBig]) });
+      if (picked.account) return picked;
+    }
+    return this.pickForSize(size, opts);
+  }
+
+  /** The accounts whose {@link ClaudeAccountEntry.maxTaskSize} is below `size`. */
+  tooBigFor(size: TaskSize): Set<string> {
+    const out = new Set<string>();
+    for (const entry of this.config.accounts) {
+      if (entry.maxTaskSize && sizeRank(size) > sizeRank(entry.maxTaskSize)) out.add(entry.id);
+    }
+    return out;
+  }
+
+  /** The account takes runs of `size` ({@link ClaudeAccountEntry.maxTaskSize}). */
+  takesSize(id: string, size: TaskSize): boolean {
+    return !this.tooBigFor(size).has(id);
+  }
+
+  private pickForSize(
+    size: TaskSize,
+    opts: {
+      reserveUsd?: number;
+      exclude?: ReadonlySet<string>;
+      cap?: LineCap;
+      runId?: string;
+      sessionId?: string;
+      round?: 'ready' | 'runnable' | 'any';
+    },
   ): { account: PickedAccount | undefined; borrow: boolean } {
     const mode = this.scheduler.mode;
     const legacy = (): PickedAccount | undefined =>
@@ -532,6 +568,7 @@ export class ClaudeAccountPool {
       id: entry.id,
       ...(entry.label ? { label: entry.label } : {}),
       ...(entry.nicknames ? { nicknames: entry.nicknames } : {}),
+      ...(entry.maxTaskSize ? { maxTaskSize: entry.maxTaskSize } : {}),
       env: token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {},
     };
   }

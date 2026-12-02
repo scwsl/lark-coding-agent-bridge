@@ -1,4 +1,5 @@
 import { type LineCap, WINDOW_KINDS, type WindowKind, graceMs } from './accounts-model';
+import type { TaskSize } from './task-size';
 
 /** `10-21 15:00` in the machine's time zone. */
 // ─── Account table and switching (`/accounts`, `claude-account switch`) ─────
@@ -60,6 +61,8 @@ export interface AccountRow {
   boosted: boolean;
   /** 0–1, see {@link switchScore}. */
   score: number;
+  /** The biggest run the account takes, when capped. */
+  maxTaskSize?: TaskSize;
 }
 
 /**

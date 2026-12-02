@@ -98,7 +98,8 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   // The run took its account by size, or kept its conversation's: the main one stays.
   let borrowed = false;
   if (cap) {
-    account = deps.pool.pick(undefined, cap);
+    // 课堂精练 runs are long: accounts that only take small runs come last.
+    account = deps.pool.pick(deps.pool.tooBigFor('XL'), cap) ?? deps.pool.pick(undefined, cap);
   } else {
     const picked = deps.pool.pickFor(tracker.current, { reserveUsd: tracker.reserveUsd(), runId, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
     account = picked.account;
@@ -153,7 +154,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
    */
   const target = (exclude: ReadonlySet<string>, round: 'ready' | 'runnable'): MoveTarget | undefined => {
     if (cap) {
-      const to = deps.pool.pickReady(exclude, cap);
+      const to = deps.pool.pickReady(new Set([...exclude, ...deps.pool.tooBigFor('XL')]), cap) ?? deps.pool.pickReady(exclude, cap);
       return to ? { account: to, borrow: false } : undefined;
     }
     const reserveUsd = Math.max(scheduler.remainingUsd(runId), scheduler.reserveOf('S'));
@@ -190,7 +191,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   };
 
   /** The run's work so far, as its size: the reservation follows. */
-  const track = (evt: AgentEvent, on: string): void => {
+  const track = (evt: AgentEvent, on: string): TaskSize | undefined => {
     let grown: TaskSize | undefined;
     if (evt.type === 'tool_use') {
       grown = tracker.onToolUse(evt.name);
@@ -212,6 +213,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
       scheduler.update(runId, { size: grown, reserveUsd: tracker.reserveUsd() });
       log.info('claude-accounts', 'size-upgrade', { runId, account: on, size: grown, spentUsd: round2(tracker.spent), ...tracker.done });
     }
+    return grown;
   };
 
   /**
@@ -348,8 +350,14 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
       let leave: MoveTarget | undefined;
 
       for await (const evt of attempt.events) {
-        track(evt, on.id);
+        const grown = track(evt, on.id);
         settleMovable();
+        // The run outgrew what this account takes: leave at the next quiet point.
+        if (grown && !cap && !pastLine && !turnEnded && !stopped && !deps.pool.takesSize(on.id, grown)) {
+          pastLine = true;
+          early = 'oversize';
+          log.info('claude-accounts', 'oversize', { runId, account: on.id, size: grown });
+        }
         if (handover) {
           // The process is being stopped for the next user message; what it
           // still prints belongs to no turn the bridge is showing.
@@ -461,7 +469,8 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
           if (pastLine && !refusal && !stopped && !turnEnded && inFlight.size === 0 && background === 0) {
             leave = target(new Set([...tried, on.id]), 'ready');
             // Leaving before the line only pays where there is more room.
-            if (leave && early && !scheduler.moreRoom(leave.account.id, on.id, runId)) leave = undefined;
+            if (leave && early && early !== 'oversize' && !scheduler.moreRoom(leave.account.id, on.id, runId)) leave = undefined;
+            if (leave && early === 'oversize' && !deps.pool.takesSize(leave.account.id, tracker.current)) leave = undefined;
             if (leave) {
               decided(leave);
               break;
@@ -629,6 +638,7 @@ function lineReason(line: { kind: keyof typeof WINDOW_LABELS; line: number } | u
 const EARLY_REASONS: Record<string, string> = {
   'near-line': '快到切换线，提前换到余量更多的账户',
   misfit: '余量不够这个任务，换到余量更多的账户',
+  oversize: '任务变大了，这个账户只接小任务，换到其他账户',
 };
 
 /**
