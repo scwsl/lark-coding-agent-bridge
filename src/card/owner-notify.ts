@@ -1,6 +1,7 @@
 import type { MentionInfo } from '@larksuite/channel';
 import type { Terminal } from './run-state';
 import { briefOf, clipBrief as clip, stripBriefMarker } from '../session/brief-marker';
+import { atTargetsOf } from '../session/at-marker';
 import type { LongRunRequester } from '../bot/long-run-notice';
 
 export { briefOf, stripBriefMarker };
@@ -39,6 +40,13 @@ export const OWNER_BRIEF_INSTRUCTION =
   '请在最终回复的最后单独一行写 `[[BRIEF: 一句话简述本轮结果]]`（50 字以内，写结论和要主人处理的事，比如「巡检完成，2 台设备双中心在线，需确认」），' +
   '如果还要写 `[[NEW_SESSION…]]`，把 BRIEF 放在它前面。这个标记对用户不可见，不要在正文里提到它；不要自己再发 @ 主人的消息。';
 
+/** Standing instruction for group runs: how to really @ the people an answer is for. */
+export const AT_INSTRUCTION =
+  '群聊里回复正文写的「旭哥」「@某某」不会真的 @ 到人（卡片原地更新，不推送）。' +
+  '本轮结果要交给群里某些人看（「报告出来了」「请某某确认」）时，在最终回复最后单独一行写 `[[AT: open_id, open_id | 一句话留言]]`' +
+  '（open_id 取自 bridge_context 的 senderId / mentions、chat_context 的 senderId 或人员表；留言可省略，默认「请看上面的回复」），' +
+  'bridge 会在回复发出后单独发一条消息真实 @ 他们。只写真人，不写 bot；放在 `[[BRIEF…]]`、`[[NEW_SESSION…]]` 之前。这个标记对用户不可见，不要在正文里提到它。';
+
 export interface OwnerNoticeInput {
   ownerId: string;
   terminal: Terminal | undefined;
@@ -48,6 +56,8 @@ export interface OwnerNoticeInput {
   error?: string;
   /** Humans whose messages started the run; they are @-mentioned alongside the owner. */
   requesters?: LongRunRequester[];
+  /** open_ids never @-mentioned from an `[[AT…]]` marker: the bot itself and known bots. */
+  excludeAt?: ReadonlySet<string>;
 }
 
 export interface OwnerNotice {
@@ -73,12 +83,48 @@ export function planOwnerNotice(input: OwnerNoticeInput): OwnerNotice | undefine
   } else {
     text = `✅ ${brief ?? '已完成'}`;
   }
+  // People the answer hands off to (`[[AT…]]`) ride on the same message.
+  const handOff = failed ? [] : atMentionTargets(answer, input.excludeAt);
+  return { text, mentions: uniqueMentions([{ openId: input.ownerId }, ...(input.requesters ?? []), ...handOff]) };
+}
+
+/** Default message for an `[[AT…]]` hand-off without a note of its own. */
+export const AT_NOTICE_DEFAULT = '👆 请看上面的回复';
+
+export interface AtNoticeInput {
+  terminal: Terminal | undefined;
+  /** The run's answer, markers included. */
+  answerText: string | undefined;
+  /** open_ids never @-mentioned: the bot itself and known bots. */
+  excludeAt?: ReadonlySet<string>;
+}
+
+/**
+ * The hand-off message for an answer that ends with `[[AT: ou_… | 留言]]`, or
+ * `undefined` when there is none due: the run did not finish, answered
+ * nothing, or named nobody it may @. Bots are left out — a real @ wakes them,
+ * and two bots @-ing each other loop.
+ */
+export function planAtNotice(input: AtNoticeInput): OwnerNotice | undefined {
+  if (input.terminal !== 'done') return undefined;
+  const answer = input.answerText?.trim();
+  if (!answer || answer === '[[NO_REPLY]]') return undefined;
+  const mentions = uniqueMentions(atMentionTargets(answer, input.excludeAt));
+  if (mentions.length === 0) return undefined;
+  return { text: atTargetsOf(answer)?.note ?? AT_NOTICE_DEFAULT, mentions };
+}
+
+function atMentionTargets(answer: string | undefined, exclude: ReadonlySet<string> | undefined): LongRunRequester[] {
+  return (atTargetsOf(answer)?.openIds ?? []).filter((id) => !exclude?.has(id)).map((openId) => ({ openId }));
+}
+
+function uniqueMentions(people: LongRunRequester[]): MentionInfo[] {
   const seen = new Set<string>();
   const mentions: MentionInfo[] = [];
-  for (const r of [{ openId: input.ownerId }, ...(input.requesters ?? [])] as LongRunRequester[]) {
+  for (const r of people) {
     if (!r.openId || seen.has(r.openId)) continue;
     seen.add(r.openId);
     mentions.push({ key: '', openId: r.openId, ...(r.name ? { name: r.name } : {}) });
   }
-  return { text, mentions };
+  return mentions;
 }

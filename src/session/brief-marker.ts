@@ -5,6 +5,8 @@
  * on the bot layer.
  */
 
+import { stripAtMarker } from './at-marker';
+
 /**
  * One character of a brief: anything but a line break, and a `]` only when it
  * does not start the closing `]]` — so `[ANTELOPE-1]` or a markdown link
@@ -29,12 +31,18 @@ export function briefOf(text: string | undefined): string | undefined {
   return found ? clipBrief(found) : undefined;
 }
 
-/** `text` without its brief markers — complete, or still streaming in when `streaming`. */
+/**
+ * `text` without its brief markers — complete, or still streaming in when
+ * `streaming`. `[[AT…]]` markers (see at-marker) go with them: they sit in the
+ * same trailing lines and every place that hides a brief hides those too.
+ */
 export function stripBriefMarker(text: string, streaming = false): string {
-  const done = text.includes('[[BRIEF') ? text.replace(BRIEF_MARKER, '').replace(/\s+$/, '') : text;
+  const done = stripAtMarker(
+    text.includes('[[BRIEF') ? text.replace(BRIEF_MARKER, '').replace(/\s+$/, '') : text,
+  );
   if (!streaming) return done;
   const m = BRIEF_PARTIAL.exec(done);
-  return m ? done.slice(0, m.index) : done;
+  return m ? done.slice(0, m.index) : stripAtMarker(done, true);
 }
 
 /** One line, at most the brief's length. */

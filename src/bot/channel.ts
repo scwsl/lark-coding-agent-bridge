@@ -232,7 +232,7 @@ import {
   runForMessage,
 } from './edit';
 import { mediaPlaceholders } from './media-placeholders';
-import { OWNER_BRIEF_INSTRUCTION, planOwnerNotice, stripBriefMarker } from '../card/owner-notify';
+import { AT_INSTRUCTION, OWNER_BRIEF_INSTRUCTION, planAtNotice, planOwnerNotice, stripBriefMarker } from '../card/owner-notify';
 import { planLongRunNotice, sendLongRunNotice } from './long-run-notice';
 import {
   BackgroundOrigins,
@@ -2180,6 +2180,7 @@ async function prepareBatchPrompt(
       : []),
     ...(smartSession ? [SMART_SESSION_INSTRUCTION] : []),
     ...(controls.botOwnerId && isOwnerNotifyChat(controls.cfg, chatId) ? [OWNER_BRIEF_INSTRUCTION] : []),
+    ...(firstMsg.chatType !== 'p2p' ? [AT_INSTRUCTION] : []),
     ...(editedIds.length > 0 ? [editInstruction(editedIds)] : []),
     ...(waitingOrigins.length > 0
       ? [backgroundTasksInstruction(waitingOrigins, executor.backgroundTasks(scope))]
@@ -2749,6 +2750,15 @@ async function submitBatchRun(
         terminal: 'done',
         answerText: answerTextOf(finalizeIfRunning(turn.events.reduce(reduce, initialState))),
         requesters: humanRequesters(deps.batch),
+        excludeAt: atExclusions(controls, channel, deps.batch),
+      });
+      if (notice) await sendLongRunNotice(channel, chatId, notice, sendOpts, scope);
+    } else if (!ownerNotifyId && turn.kind === 'turn') {
+      // [[AT…]]: the answer hands off to people — @ them now that it is out.
+      const notice = planAtNotice({
+        terminal: 'done',
+        answerText: answerTextOf(finalizeIfRunning(turn.events.reduce(reduce, initialState))),
+        excludeAt: atExclusions(controls, channel, deps.batch),
       });
       if (notice) await sendLongRunNotice(channel, chatId, notice, sendOpts, scope);
     }
@@ -3478,9 +3488,21 @@ async function runTakenBatch(
         answerText: answerTextOf(run.lastRawState),
         ...(run.runError ? { error: run.runError } : {}),
         requesters: humanRequesters(batch),
+        excludeAt: atExclusions(controls, channel, batch),
       });
       if (notice) void sendLongRunNotice(channel, chatId, notice, sendOpts, scope);
     }
+    // [[AT…]]: the answer hands off to people ("旭哥，报告出来了") — one
+    // message that really @s them, now that the answer is out. In an
+    // owner-notify chat they ride on the owner's notice instead.
+    const atNotice =
+      ownerNotifyId || mode === 'p2p'
+        ? undefined
+        : planAtNotice({
+            terminal: run.runTerminal === 'done' && background > 0 ? undefined : run.runTerminal,
+            answerText: answerTextOf(run.lastRawState),
+            excludeAt: atExclusions(controls, channel, batch),
+          });
     const longRunNotice = ownerNotifyId || (run.runTerminal === 'done' && background > 0) ? undefined : planLongRunNotice({
       thresholdMs: getLongRunNoticeMs(controls.cfg),
       elapsedMs: Date.now() - runSubmittedAt,
@@ -3489,7 +3511,12 @@ async function runTakenBatch(
       answerIsNewMessage: run.answerIsNewMessage,
       requesters: humanRequesters(batch),
     });
-    if (longRunNotice) void sendLongRunNotice(channel, chatId, longRunNotice, sendOpts, scope);
+    if (atNotice) {
+      // One message: the requesters a long-run notice would have @-ed come along.
+      const mentions = [...atNotice.mentions];
+      for (const m of longRunNotice?.mentions ?? []) if (!mentions.some((x) => x.openId === m.openId)) mentions.push(m);
+      void sendLongRunNotice(channel, chatId, { text: atNotice.text, mentions }, sendOpts, scope);
+    } else if (longRunNotice) void sendLongRunNotice(channel, chatId, longRunNotice, sendOpts, scope);
     if (smartSession && run.runTerminal === 'done') {
       const request = newSessionRequest(stripBriefMarker(answerTextOf(run.lastRawState) ?? ''));
       if (request && background > 0) {
@@ -3502,6 +3529,25 @@ async function runTakenBatch(
       }
     }
   }
+}
+
+/**
+ * open_ids an `[[AT…]]` marker never @s: the bot itself, the bots of this
+ * batch (senders and mentions) and every bot the config knows (过载保护
+ * botOwners / exceptBots). A real @ wakes a bot, and bots @-ing each other loop.
+ */
+function atExclusions(controls: Controls, channel: LarkChannel, batch: readonly NormalizedMessage[]): Set<string> {
+  const out = new Set<string>();
+  const self = channel.botIdentity?.openId;
+  if (self) out.add(self);
+  for (const m of batch) {
+    if (senderTypeOf(m) === 'bot' && m.senderId) out.add(m.senderId);
+    for (const mention of m.mentions ?? []) if (mention.isBot && mention.openId) out.add(mention.openId);
+  }
+  const overload = resolveBotOverload(controls.cfg);
+  for (const id of overload?.exceptBots ?? []) out.add(id);
+  for (const entry of overload?.botOwners ?? []) for (const id of entry.ids) out.add(id);
+  return out;
 }
 
 /** The owner to @ at the end of runs in `chatId`, when it is an owner-notify chat (see `ownerNotifyChats`). */
