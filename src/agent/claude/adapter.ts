@@ -11,7 +11,7 @@ import { buildBridgeSystemPrompt } from '../bridge-system-prompt';
 import { buildLarkChannelEnv, type LarkChannelEnvContext } from '../lark-channel-env';
 import { checkAgentAvailability, type AgentAvailability } from '../preflight';
 import { isAlive, listDescendants, signalAll } from '../process-tree';
-import { claudeGuardArgs } from '../../policy/owner-guard';
+import { bridgeRoot, claudeGuardArgs } from '../../policy/owner-guard';
 import {
   CLAUDE_DEFAULT_PERMISSION_MODE,
   type AgentAdapter,
@@ -157,6 +157,8 @@ export class ClaudeAdapter implements AgentAdapter {
       opts.approvals?.hookCommand
         ? approvalHookSettings(opts.approvals.hookCommand, opts.approvals.hookTimeoutSec ?? 330)
         : undefined,
+      // 话题发送守卫：对所有人的轮次都生效（有 run-context 才装）。
+      opts.runContextFile ? topicSendHookSettings() : undefined,
     );
     const settingsFile = settings ? writeSettingsFile(settings) : undefined;
     if (settingsFile) args.push('--settings', settingsFile.path);
@@ -593,6 +595,16 @@ export function approvalHookSettings(command: string, timeoutSec: number): HookS
   return {
     hooks: {
       PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command, timeout: timeoutSec }] }],
+    },
+  };
+}
+
+/** 话题发送守卫：话题里 `+messages-send --chat-id <当前会话>` 会落到主界面，改走 `+messages-reply --reply-in-thread`。 */
+export function topicSendHookSettings(root: string = bridgeRoot(), nodeBinary: string = process.execPath): HookSettings {
+  const script = join(root, 'bin', 'topic-send-hook.mjs');
+  return {
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `"${nodeBinary}" "${script}"`, timeout: 10 }] }],
     },
   };
 }

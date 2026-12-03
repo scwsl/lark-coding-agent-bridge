@@ -1,0 +1,9 @@
+export interface TopicSendContext {
+  mode?: string;
+  threadId?: string;
+  chatId?: string;
+  senders?: { openId: string; name?: string; type?: string }[];
+  messageIds?: string[];
+}
+export function splitSegments(command: string): string[][];
+export function checkTopicSend(command: string, ctx: TopicSendContext | null | undefined, depth?: number): { reason: string } | null;

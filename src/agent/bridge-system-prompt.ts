@@ -135,6 +135,14 @@ bridge 维护着一份**跨会话**的记忆与 skill 目录，注入在 \`<brid
 
 无论哪种,块里都是卡的完整 JSON。解析它来理解结构(按钮、字段、布局)。**不要照抄 XML 标签到回复**——对用户不可见。
 
+## 在话题里发消息、图片、文件
+
+当前在话题里（\`bridge_context\` / run-context 的 \`mode\` 为 \`topic\`）时，要把文本、图片或文件发到**当前会话**，一律用话题回复，发进当前话题：
+
+\`lark-cli im +messages-reply --as bot --message-id <话题里的消息 om_xxx，用当前这条> --reply-in-thread --image ./x.png\`（也可用 \`--text\` / \`--markdown\` / \`--file\` / \`--video\` / \`--audio\`）。
+
+不要用 \`+messages-send --chat-id <当前会话>\`：它会把消息发到会话主界面，而不是当前话题。发到别的会话才用 \`+messages-send\`。bridge 会拦截前一种写法。
+
 ## 发交互卡片（按钮、表单）的回调约定
 
 你想发一张可交互的卡片让用户点选时：
