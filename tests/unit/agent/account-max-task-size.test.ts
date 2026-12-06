@@ -147,3 +147,95 @@ describe('an account that only takes small runs (maxTaskSize)', () => {
     expect(spawned).toEqual(['backup2']);
   });
 });
+
+// W49 周自查：00b7dcb、8f98803 交叉留下的两处漏判。
+/** {@link fiveHour}, typed as the rate-limit event `pool.observe` takes. */
+const usage = (usedPercent: number) => fiveHour(usedPercent) as Extract<AgentEvent, { type: 'rate_limit' }>;
+
+describe('maxTaskSize on the other ways a run picks an account', () => {
+  it('a capped run (课堂精练) starts on a small-runs account under the cap rather than one past it', async () => {
+    const { pool } = await poolOf(ROSTER);
+    pool.observe('default', usage(90));
+    pool.observe('b', usage(90));
+    pool.observe('backup2', usage(10));
+    const spawned: string[] = [];
+    const run = runWithAccountFailover(
+      { ...OPTS, accountLineCap: { five_hour: 80 } },
+      {
+        pool,
+        spawn: (_opts, account) => {
+          spawned.push(account.id);
+          return fakeRun([{ type: 'system', sessionId: 's1' }, { type: 'done', sessionId: 's1', terminationReason: 'normal' }]);
+        },
+        labelOf: async () => 'x',
+      },
+    );
+    await collect(run);
+    expect(spawned[0]).toBe('backup2');
+  });
+
+  it('a capped run still prefers an account that takes big runs when one is under the cap', async () => {
+    const { pool } = await poolOf(ROSTER);
+    pool.observe('default', usage(20));
+    pool.observe('backup2', usage(10));
+    const spawned: string[] = [];
+    const run = runWithAccountFailover(
+      { ...OPTS, accountLineCap: { five_hour: 80 } },
+      {
+        pool,
+        spawn: (_opts, account) => {
+          spawned.push(account.id);
+          return fakeRun([{ type: 'system', sessionId: 's1' }, { type: 'done', sessionId: 's1', terminationReason: 'normal' }]);
+        },
+        labelOf: async () => 'x',
+      },
+    );
+    await collect(run);
+    expect(spawned[0]).not.toBe('backup2');
+  });
+
+  it('a big run kept alive does not follow the main account onto one that only takes small runs', async () => {
+    const { pool } = await poolOf([{ id: 'default' }, { id: 'backup2', label: 'Mia', maxTaskSize: 'M' }, { id: 'b' }]);
+    const calls: string[] = [];
+    const sent: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = runWithAccountFailover(
+      { ...OPTS, sizeHint: { size: 'L', why: ['test'] } },
+      {
+        pool,
+        spawn: (_opts, account) => {
+          calls.push(account.id);
+          return {
+            ...fakeRun([]),
+            events: (async function* () {
+              yield { type: 'system', sessionId: 's1' } as AgentEvent;
+              yield { type: 'background', count: 1 } as AgentEvent;
+              yield { type: 'done', sessionId: 's1', terminationReason: 'normal' } as AgentEvent;
+              await gate;
+              yield { type: 'done', terminationReason: 'interrupted' } as AgentEvent;
+            })(),
+            stop: async () => release(),
+            send: (prompt: string) => {
+              sent.push(prompt);
+              release();
+              return true;
+            },
+          };
+        },
+        labelOf: async (account) => account.label ?? account.id,
+      },
+    );
+    const it = run.events[Symbol.asyncIterator]();
+    const seen: AgentEvent[] = [];
+    while (seen.at(-1)?.type !== 'done') seen.push((await it.next()).value as AgentEvent);
+    expect(calls).toEqual(['default']);
+    pool.promote('backup2');
+    expect(run.send?.('new message')).toBe(true);
+    for (let r = await it.next(); !r.done; r = await it.next()) seen.push(r.value);
+    expect(calls).toEqual(['default']);
+    expect(sent).toEqual(['new message']);
+  });
+});

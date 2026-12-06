@@ -27,6 +27,7 @@ import {
   getRunIdleTimeoutMs,
   getShowToolCalls,
   isOwnerNotifyChat,
+  resolveBotOverload,
 } from '../config/schema';
 import { log } from '../core/logger';
 import { canUseDm, canUseGroup } from '../policy/access';
@@ -217,6 +218,7 @@ export async function runScheduledJob(
       terminal: overran ? 'error' : state.terminal,
       answerText: answerTextOf(state),
       ...(overran ? { error: `运行超过 ${maxMs! / 60_000} 分钟上限，已停止` } : state.errorMsg ? { error: state.errorMsg } : {}),
+      excludeAt: atExclusions(deps),
     });
     if (notice) {
       await sendToJobChat(deps, job, { text: notice.text }, notice.mentions).catch((err: unknown) => {
@@ -306,6 +308,22 @@ export async function notifyJobChat(
   await sendToJobChat(deps, job, { markdown }).catch((err: unknown) => {
     log.warn('scheduler', 'notify-failed', { jobId: job.id, err: String(err) });
   });
+}
+
+/**
+ * open_ids an `[[AT…]]` in a job's answer never @-mentions: the bot itself and
+ * the bots the config knows — the same list a chat run uses, minus the batch
+ * (a job has no incoming messages). A real @ wakes a bot; two bots @-ing each
+ * other loop.
+ */
+function atExclusions(deps: JobRunnerDeps): Set<string> {
+  const out = new Set<string>();
+  const self = deps.channel.botIdentity?.openId;
+  if (self) out.add(self);
+  const overload = resolveBotOverload(deps.controls.cfg);
+  for (const id of overload?.exceptBots ?? []) out.add(id);
+  for (const entry of overload?.botOwners ?? []) for (const id of entry.ids) out.add(id);
+  return out;
 }
 
 /** The owner to @ after this job's runs, when its chat is an owner-notify chat. */

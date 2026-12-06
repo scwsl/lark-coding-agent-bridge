@@ -98,8 +98,10 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   // The run took its account by size, or kept its conversation's: the main one stays.
   let borrowed = false;
   if (cap) {
-    // 课堂精练 runs are long: accounts that only take small runs come last.
-    account = deps.pool.pick(deps.pool.tooBigFor('XL'), cap) ?? deps.pool.pick(undefined, cap);
+    // 课堂精练 runs are long: accounts that only take small runs come last —
+    // but an account still under the cap beats one past it (pickReady, as in
+    // `target`): `pick` would fall back to a past-the-line account first.
+    account = deps.pool.pickReady(deps.pool.tooBigFor('XL'), cap) ?? deps.pool.pick(undefined, cap);
   } else {
     const picked = deps.pool.pickFor(tracker.current, { reserveUsd: tracker.reserveUsd(), runId, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
     account = picked.account;
@@ -259,7 +261,10 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
       const main = deps.pool.accounts()[0];
       if (main && main.id !== on.id) {
         const to = deps.pool.pickRunnable();
-        if (to && to.id !== on.id) return { to: { account: to, borrow: false }, reason: '已不是主账户' };
+        // Not onto an account that only takes smaller runs (maxTaskSize).
+        if (to && to.id !== on.id && deps.pool.takesSize(to.id, tracker.current)) {
+          return { to: { account: to, borrow: false }, reason: '已不是主账户' };
+        }
       }
     }
     // Past a line only: background tasks that are running fine stay put.

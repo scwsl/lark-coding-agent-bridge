@@ -383,3 +383,24 @@ describe('scheduled runs and knowledge', () => {
     expect(prompt).not.toContain('bridge_knowledge');
   });
 });
+
+describe('scheduled runs: owner notice and [[AT…]]', () => {
+  // W49 周自查：定时任务的主人提醒搭车 [[AT…]] 时，和聊天路径一样不 @ bot 自己和配置里已知的 bot。
+  it('@s the people an answer names, never the bot itself or a known bot', async () => {
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([
+        { type: 'text', delta: '报告出来了\n\n[[AT: ou_person, ou_bot, ou_otherbot | 请看]]\n[[BRIEF: 巡检完成]]' },
+        { type: 'done', terminationReason: 'normal' },
+      ]),
+    );
+    const deps = makeDeps({ preferences: { ownerNotifyChats: ['oc_chat'], botOverload: { chats: ['*'], exceptBots: ['ou_otherbot'] } } });
+    await runScheduledJob(deps, job());
+    const notice = sent.find((s) => typeof s.payload.text === 'string' && String(s.payload.text).includes('巡检完成'));
+    expect(notice).toBeDefined();
+    const ids = ((notice!.opts as { mentions?: Array<{ openId: string }> })?.mentions ?? []).map((m) => m.openId);
+    expect(ids).toContain(OWNER);
+    expect(ids).toContain('ou_person');
+    expect(ids).not.toContain('ou_bot');
+    expect(ids).not.toContain('ou_otherbot');
+  });
+});
