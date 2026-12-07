@@ -2396,6 +2396,7 @@ async function submitBatchRun(
     scope,
     chatId,
     mode: mode === 'p2p' ? 'p2p' : mode === 'topic' ? 'topic' : 'group',
+    chatType: firstMsg.chatType === 'p2p' ? 'p2p' : 'group',
     ...(threadId ? { threadId } : {}),
     ...(mode !== 'p2p' && controls.knownChats?.find((c) => c.id === chatId)?.name
       ? { chatName: controls.knownChats.find((c) => c.id === chatId)!.name }

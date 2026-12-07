@@ -31,6 +31,7 @@ function makeDeps(
         sent.push({ chatId, payload, ...(opts ? { opts } : {}) });
         return { messageId: 'om_out' };
       }),
+      updateCard: vi.fn(async () => {}),
       botIdentity: { openId: 'ou_bot', name: 'bot' },
     },
     executor: {},
@@ -347,6 +348,22 @@ describe('scheduled job run context', () => {
     await runScheduledJob(makeDeps(), job({ id: 'def456', chatType: 'topic', threadId: 'omt_1' }));
     expect(contextOf()).toMatchObject({ mode: 'topic', threadId: 'omt_1', scope: 'cron:def456' });
   });
+
+  // W49 D3（主人 12-07 定：话题里拦）：话题任务把建任务那条消息记作锚点，话题发送守卫才能拦住发到群主界面的 send。
+  it('gives a topic job its anchor message, so the topic-send guard can point sends back into the topic', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job({ id: 'def456', chatType: 'topic', threadId: 'omt_1', anchorMessageId: 'om_anchor' }));
+    const ctx = contextOf();
+    expect(ctx).toMatchObject({ mode: 'topic', messageIds: ['om_anchor'] });
+    // 话题属于群还是私聊未知：不写 chatType，守卫对 --user-id 按私信放行。
+    expect(ctx.chatType).toBeUndefined();
+  });
+
+  it('a chat-level job has no anchor and records its chat type', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job({ anchorMessageId: 'om_anchor' }));
+    expect(contextOf()).toMatchObject({ mode: 'group', chatType: 'group', messageIds: [] });
+  });
 });
 
 describe('scheduled runs and knowledge', () => {
@@ -402,5 +419,75 @@ describe('scheduled runs: owner notice and [[AT…]]', () => {
     expect(ids).toContain('ou_person');
     expect(ids).not.toContain('ou_bot');
     expect(ids).not.toContain('ou_otherbot');
+  });
+
+  // W49 D5（主人 12-07 定）：不在主人提醒群时，定时任务的 [[AT…]] 也要真的 @ 人，和聊天路径一致。
+  it('outside an owner-notify chat, still sends the hand-off that really @s the named people', async () => {
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([
+        { type: 'text', delta: '报告出来了\n\n[[AT: ou_person, ou_bot | 请旭哥看一下]]' },
+        { type: 'done', terminationReason: 'normal' },
+      ]),
+    );
+    await runScheduledJob(makeDeps(), job());
+    const notice = sent.find((s) => s.payload.text === '请旭哥看一下');
+    expect(notice).toBeDefined();
+    const ids = ((notice!.opts as { mentions?: Array<{ openId: string }> })?.mentions ?? []).map((m) => m.openId);
+    expect(ids).toEqual(['ou_person']);
+    // 标记本身不出现在结果里
+    expect(JSON.stringify(sent[0]?.payload)).not.toContain('[[AT');
+  });
+
+  it('a private-chat job sends no hand-off, and a group job’s prompt tells the agent how to @', async () => {
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([{ type: 'text', delta: '好了\n[[AT: ou_person]]' }, { type: 'done', terminationReason: 'normal' }]),
+    );
+    await runScheduledJob(makeDeps(), job({ chatType: 'p2p' }));
+    expect(sent.some((s) => typeof s.payload.text === 'string')).toBe(false);
+    expect(mocks.startRunFlow.mock.calls[0]?.[0]?.prompt as string).not.toContain('[[AT:');
+
+    mocks.startRunFlow.mockClear();
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job());
+    expect(mocks.startRunFlow.mock.calls[0]?.[0]?.prompt as string).toContain('[[AT:');
+  });
+});
+
+// W49 D5：结果卡片里的代码不能一键复制，和聊天路径一样在卡片后补发 post，卡片里换成指针行。
+describe('scheduled job cards: code follows as a post', () => {
+  const code = '```bash\nkubectl get pods -n antelope | grep -v Running\nkubectl logs deploy/asset-management --tail 200\n```';
+  const withCode: AgentEvent[] = [
+    { type: 'text', delta: `巡检结果：\n\n${code}` },
+    { type: 'done', terminationReason: 'normal' },
+  ];
+
+  it('final-card: the code follows as a post and the card points down at it', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(withCode));
+    const deps = makeDeps({ preferences: { messageReply: 'final-card' } });
+    await runScheduledJob(deps, job({ threadId: 'omt_1', anchorMessageId: 'om_anchor', chatType: 'topic' }));
+    expect(Object.keys(sent[0]!.payload)).toEqual(['card']);
+    const post = sent.find((s) => 'post' in s.payload);
+    expect(JSON.stringify(post?.payload)).toContain('kubectl logs deploy/asset-management');
+    expect(post?.opts).toMatchObject({ replyTo: 'om_anchor', replyInThread: true });
+    const updateCard = (deps as { channel: { updateCard: ReturnType<typeof vi.fn> } }).channel.updateCard;
+    expect(updateCard).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(updateCard.mock.calls[0]![1])).not.toContain('kubectl logs deploy/asset-management');
+  });
+
+  it('card at chat level: the post goes straight into the chat (no reply anchor)', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(withCode));
+    const deps = makeDeps({ preferences: { messageReply: 'card' } });
+    await runScheduledJob(deps, job());
+    expect(Object.keys(sent[0]!.payload)).toEqual(['card']);
+    const post = sent.find((s) => 'post' in s.payload);
+    expect(JSON.stringify(post?.payload)).toContain('kubectl logs deploy/asset-management');
+    expect(post?.opts).toEqual({});
+    expect((deps as { channel: { updateCard: ReturnType<typeof vi.fn> } }).channel.updateCard).toHaveBeenCalledTimes(1);
+  });
+
+  it('a card without code is sent alone', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps({ preferences: { messageReply: 'card' } }), job());
+    expect(sent).toHaveLength(1);
   });
 });

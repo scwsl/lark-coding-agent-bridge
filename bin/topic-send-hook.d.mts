@@ -1,5 +1,6 @@
 export interface TopicSendContext {
   mode?: string;
+  chatType?: string;
   threadId?: string;
   chatId?: string;
   senders?: { openId: string; name?: string; type?: string }[];

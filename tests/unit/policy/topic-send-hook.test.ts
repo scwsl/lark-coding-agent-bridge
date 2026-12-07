@@ -45,9 +45,17 @@ describe('话题发送守卫 checkTopicSend', () => {
   });
 
   it('p2p 话题：--user-id 指向当前发送者命中，指向 bot 或别人不拦', () => {
-    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_me --text x', ctx)).not.toBeNull();
-    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_other --text x', ctx)).toBeNull();
-    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_bot --text x', ctx)).toBeNull();
+    const p2p = { ...ctx, chatType: 'p2p' };
+    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_me --text x', p2p)).not.toBeNull();
+    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_other --text x', p2p)).toBeNull();
+    expect(checkTopicSend('lark-cli im +messages-send --user-id ou_bot --text x', p2p)).toBeNull();
+  });
+
+  it('群话题里私信发起人（--user-id）不拦：那是私信，不是当前会话；会话类型未知也放行（W49 D4）', () => {
+    expect(checkTopicSend('lark-cli im +messages-send --as bot --user-id ou_me --text x', { ...ctx, chatType: 'group' })).toBeNull();
+    expect(checkTopicSend('lark-cli im +messages-send --as bot --user-id ou_me --text x', ctx)).toBeNull();
+    // 群话题里 --chat-id 当前群仍拦
+    expect(checkTopicSend('lark-cli im +messages-send --chat-id oc_cur --text x', { ...ctx, chatType: 'group' })).not.toBeNull();
   });
 
   it('不命中：别的 chat、reply、其他子命令', () => {

@@ -104,7 +104,14 @@ export function checkTopicSend(command, ctx, depth = 0) {
       const userId = flagValue(args, '--user-id');
       const senders = Array.isArray(ctx.senders) ? ctx.senders : [];
       const toChat = chatId !== undefined && chatId === ctx.chatId;
-      const toSender = chatId === undefined && userId !== undefined && senders.some((s) => s && s.openId === userId && s.type !== 'bot');
+      // `--user-id <sender>` is this conversation only in a private chat's topic;
+      // in a group's topic it is a direct message to that person — let it go
+      // (主人 2026-12-07 定). Unknown chat type: treat as a direct message too.
+      const toSender =
+        ctx.chatType === 'p2p' &&
+        chatId === undefined &&
+        userId !== undefined &&
+        senders.some((s) => s && s.openId === userId && s.type !== 'bot');
       if (!toChat && !toSender) continue;
       const kept = [];
       for (let i = 0; i < args.length; i++) {

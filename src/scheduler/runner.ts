@@ -13,7 +13,8 @@ import { renderCard, type RunCardRenderOptions } from '../card/run-renderer';
 import type { RunState } from '../card/run-state';
 import { renderText } from '../card/text-renderer';
 import { answerOnlyReply, answerTextOf, finalAnswerState, stripControlMarkers } from '../card/run-state';
-import { OWNER_BRIEF_INSTRUCTION, planOwnerNotice } from '../card/owner-notify';
+import { AT_INSTRUCTION, OWNER_BRIEF_INSTRUCTION, planAtNotice, planOwnerNotice } from '../card/owner-notify';
+import { deliverCodeNatively } from '../card/code-delivery';
 import { promptSection } from '../agent/prompt';
 import { buildKnowledgeContext, nativeSkillOption } from '../knowledge/inject';
 import { isCreator } from '../policy/access';
@@ -103,11 +104,15 @@ export async function runScheduledJob(
     scope: scopeId,
     chatId: job.chatId,
     mode: job.chatType,
+    // A topic job's own topic is unknown to be a group's or a private chat's.
+    ...(job.chatType !== 'topic' ? { chatType: job.chatType } : {}),
     ...(job.threadId ? { threadId: job.threadId } : {}),
     senders: [{ openId: job.creatorId, type: 'user' }],
     ownerRun,
     publicDm: job.chatType === 'p2p' && !ownerRun && Boolean(deps.controls.profileConfig.access.publicDm?.enabled),
-    messageIds: [],
+    // The topic-send guard needs an anchor to point a topic job's sends back
+    // into its topic: the message that created the job (主人 2026-12-07 定：话题里拦).
+    messageIds: job.chatType === 'topic' && job.threadId && job.anchorMessageId ? [job.anchorMessageId] : [],
     updatedAt: new Date(startedAt).toISOString(),
     source: 'cron',
     jobId: job.id,
@@ -225,6 +230,15 @@ export async function runScheduledJob(
         log.warn('scheduler', 'owner-notice-failed', { jobId: job.id, err: String(err) });
       });
     }
+  } else if (job.chatType !== 'p2p' && !overran) {
+    // [[AT…]] outside an owner-notify chat: the same hand-off a chat run sends —
+    // one message that really @s the people the answer names.
+    const notice = planAtNotice({ terminal: state.terminal, answerText: answerTextOf(state), excludeAt: atExclusions(deps) });
+    if (notice) {
+      await sendToJobChat(deps, job, { text: notice.text }, notice.mentions).catch((err: unknown) => {
+        log.warn('scheduler', 'at-notice-failed', { jobId: job.id, err: String(err) });
+      });
+    }
   }
 
   const ok = state.terminal === 'done';
@@ -273,20 +287,26 @@ async function deliver(
   }
   const header = `⏰ 定时任务 ${jobTitleMd(job)} · ${scheduleLabel(job)}`;
   if (replyMode === 'card') {
-    await sendToJobChat(deps, job, { card: renderCard(headedState(state, header), await cardOptions(deps, job.chatId)) });
+    const options = await cardOptions(deps, job.chatId);
+    const cardOf = (s: RunState): object => renderCard(headedState(s, header), options);
+    const sent = await sendToJobChat(deps, job, { card: cardOf(state) });
+    await followWithCode(deps, job, state, sent, cardOf, false);
     return;
   }
   if (replyMode === 'final-card') {
     const pref = getFinalCardPreference(deps.controls.cfg);
-    const card = renderFinalCard(state, {
-      botName: deps.channel.botIdentity?.name ?? deps.controls.profile,
-      headerTemplate: pref.headerTemplate,
-      ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
-      banner: header,
-    });
+    const cardOf = (s: RunState): object | undefined =>
+      renderFinalCard(s, {
+        botName: deps.channel.botIdentity?.name ?? deps.controls.profile,
+        headerTemplate: pref.headerTemplate,
+        ...(pref.headerIcon ? { headerIcon: pref.headerIcon } : {}),
+        banner: header,
+      });
+    const card = cardOf(state);
     if (card && cardBytes(card) <= CARD_BYTE_BUDGET) {
       try {
-        await sendToJobChat(deps, job, { card });
+        const sent = await sendToJobChat(deps, job, { card });
+        await followWithCode(deps, job, state, sent, cardOf, true);
         return;
       } catch (err) {
         // Feishu refused the card (e.g. too many tables): the answer still lands, as posts.
@@ -297,6 +317,36 @@ async function deliver(
   // text / markdown (and a final card that did not go): posts, so code blocks
   // copy whole and keep their `$$`; the banner opens the first one.
   for (const post of answerPosts(`${header}\n\n${body}`)) await sendToJobChat(deps, job, { post });
+}
+
+/**
+ * A card's code blocks have no copy icon: as a chat reply does, the code (in
+ * `final-card`, or the whole answer in `card` mode) follows the card as rich
+ * text, and the card points down at it. Failures leave the card as it was.
+ */
+async function followWithCode(
+  deps: JobRunnerDeps,
+  job: ScheduledJob,
+  state: RunState,
+  sent: { messageId?: string; threaded: boolean } | undefined,
+  cardOf: (state: RunState) => object | undefined,
+  codeOnly: boolean,
+): Promise<void> {
+  const messageId = sent?.messageId;
+  if (!messageId) return;
+  await deliverCodeNatively({
+    channel: deps.channel,
+    chatId: job.chatId,
+    scope: `cron:${job.id}`,
+    sendOpts: sent.threaded && job.anchorMessageId ? { replyTo: job.anchorMessageId, replyInThread: true } : {},
+    state,
+    locale: 'zh',
+    codeOnly,
+    updateCard: async (moved) => {
+      const card = cardOf(moved);
+      if (card) await deps.channel.updateCard(messageId, card);
+    },
+  });
 }
 
 /** Post a plain notice (failure, auto-disable) into the job's chat. */
@@ -337,7 +387,7 @@ async function sendToJobChat(
   job: ScheduledJob,
   payload: { markdown: string } | { card: object } | { text: string } | { post: object },
   mentions?: MentionInfo[],
-): Promise<void> {
+): Promise<{ messageId?: string; threaded: boolean }> {
   const withMentions = mentions && mentions.length > 0 ? { mentions } : {};
   const threaded =
     job.threadId && job.anchorMessageId
@@ -345,15 +395,16 @@ async function sendToJobChat(
       : undefined;
   if (threaded) {
     try {
-      await deps.channel.send(job.chatId, payload, threaded);
-      return;
+      const result = await deps.channel.send(job.chatId, payload, threaded);
+      return { ...(result?.messageId ? { messageId: result.messageId } : {}), threaded: true };
     } catch (err) {
       // The anchor can be recalled or expire; a job whose topic anchor is gone
       // should still deliver, just at chat level.
       log.warn('scheduler', 'thread-send-failed', { jobId: job.id, err: String(err) });
     }
   }
-  await deps.channel.send(job.chatId, payload, withMentions);
+  const result = await deps.channel.send(job.chatId, payload, withMentions);
+  return { ...(result?.messageId ? { messageId: result.messageId } : {}), threaded: false };
 }
 
 async function cardOptions(deps: JobRunnerDeps, chatId: string): Promise<RunCardRenderOptions> {
@@ -422,6 +473,7 @@ async function buildJobPrompt(
     `本次运行由 bridge 调度器在 ${formatDateTime(firedAt)} 触发（${scheduleLabel(job)}），没有人在旁边等着回答追问。`,
     '请直接完成任务并给出可以直接发到群里的结论；需要澄清的地方按最合理的假设推进，并在结论里说明假设。',
     ...(ownerNotifyTarget(deps, job) ? [OWNER_BRIEF_INSTRUCTION] : []),
+    ...(job.chatType !== 'p2p' ? [AT_INSTRUCTION] : []),
     '',
     '任务内容：',
     job.prompt,

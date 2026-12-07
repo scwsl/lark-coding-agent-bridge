@@ -1,4 +1,5 @@
 import { log } from '../core/logger';
+import { larkErrorCode } from '../core/lark-error';
 
 /** Consecutive failed updates before the user is told the card is stuck. */
 export const CARD_BROKEN_THRESHOLD = 3;
@@ -119,8 +120,4 @@ function httpStatus(err: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-export function larkErrorCode(err: unknown): number | undefined {
-  const code = (err as { response?: { data?: { code?: unknown } } } | undefined)?.response?.data
-    ?.code;
-  return typeof code === 'number' ? code : undefined;
-}
+export { larkErrorCode };

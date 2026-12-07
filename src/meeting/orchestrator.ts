@@ -304,6 +304,7 @@ async function runMeetingAgent(
     scope: scopeId,
     chatId: session.originChatId ?? '',
     mode: 'group',
+    chatType: 'group',
     chatName: '会议',
     senders: [{ openId: controls.botOwnerId ?? 'meeting', type: 'user' }],
     ownerRun: Boolean(controls.botOwnerId),

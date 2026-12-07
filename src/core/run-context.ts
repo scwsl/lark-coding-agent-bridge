@@ -21,6 +21,12 @@ export interface RunContext {
   chatId: string;
   /** p2p = private chat (Alice's entry lands here too), group, or a topic. */
   mode: 'p2p' | 'group' | 'topic';
+  /**
+   * The chat itself, private or group, which `mode: 'topic'` hides: in a
+   * private chat's topic `--user-id <sender>` is this conversation, in a group's
+   * it is a direct message. Absent when not known (a topic scheduled job).
+   */
+  chatType?: 'p2p' | 'group';
   threadId?: string;
   chatName?: string;
   senders: { openId: string; name?: string; type?: 'user' | 'bot' }[];
