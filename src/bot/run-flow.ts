@@ -16,7 +16,7 @@ import {
   type WorkingDirectoryRejectReason,
   type WorkingDirectoryResolveResult,
 } from '../policy/workspace';
-import type { BackgroundTurnHandler, RunExecution, RunExecutor } from '../runtime/run-executor';
+import type { BackgroundTurnHandler, RunExecution, RunExecutor, SubmitRunInput } from '../runtime/run-executor';
 import type { GateContext } from '../runtime/approvals';
 import { RunRejected, type RunRejectedCode } from '../runtime/errors';
 import { sessionHasKnowledge, type AgentSessionProbe } from '../agent/session-probe';
@@ -52,6 +52,8 @@ export interface StartRunFlowInput {
   gate?: GateContext;
   /** Passed to the executor as `SubmitRunInput.onBackgroundTurn`. */
   onBackgroundTurn?: BackgroundTurnHandler;
+  /** See SubmitRunInput.onPoolWait. */
+  onPoolWait?: SubmitRunInput['onPoolWait'];
   stopGraceMs?: number;
   /** Limits for a run the bot owner didn't start (see ownerOnlyGuard). */
   guard?: RunGuard;
@@ -262,6 +264,7 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
       ...(input.scope.chatId ? { chatId: input.scope.chatId } : {}),
       ...(input.gate ? { gate: input.gate } : {}),
       onBackgroundTurn: input.onBackgroundTurn,
+      ...(input.onPoolWait ? { onPoolWait: input.onPoolWait } : {}),
       observability: input.observability,
     });
   } catch (err) {

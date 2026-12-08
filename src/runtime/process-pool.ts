@@ -14,6 +14,14 @@ import { log, reportMetric } from '../core/logger';
  * The cap is read fresh each `acquire()`, so `/config maxConcurrentRuns`
  * takes effect for the next run that asks for a slot.
  */
+/** Where a caller stands when it has to wait for a slot. */
+export interface PoolWait {
+  /** Waiters queued before it. */
+  ahead: number;
+  active: number;
+  cap: number;
+}
+
 export class ProcessPool {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
@@ -24,7 +32,11 @@ export class ProcessPool {
     this.cap = cap;
   }
 
-  async acquire(): Promise<() => void> {
+  /**
+   * `onWait` is told, synchronously, when the caller has to queue: how many
+   * waiters are ahead of it, and how full the pool is.
+   */
+  async acquire(onWait?: (wait: PoolWait) => void): Promise<() => void> {
     if (this.active < this.cap()) {
       this.active++;
       log.info('pool', 'acquired', { active: this.active, cap: this.cap() });
@@ -33,7 +45,14 @@ export class ProcessPool {
     }
     log.info('pool', 'wait', { active: this.active, cap: this.cap(), waiting: this.waiters.length + 1 });
     reportMetric('pool_waiting', this.waiters.length + 1);
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
+    const wait: PoolWait = { ahead: this.waiters.length, active: this.active, cap: this.cap() };
+    const queued = new Promise<void>((resolve) => this.waiters.push(resolve));
+    try {
+      onWait?.(wait);
+    } catch (err) {
+      log.warn('pool', 'on-wait-failed', { err: String(err) });
+    }
+    await queued;
     this.active++;
     log.info('pool', 'acquired', { active: this.active, cap: this.cap() });
     reportMetric('pool_active', this.active);

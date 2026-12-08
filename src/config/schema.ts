@@ -243,6 +243,13 @@ export interface AppPreferences {
    */
   autoTopic?: boolean | AutoTopicPreference;
   /**
+   * 排队等候单: when a person's message has to wait — behind a run still going
+   * on in its conversation, or for a free slot once every concurrent run is
+   * taken — reply with a queue ticket image instead of only the 稍等 reaction.
+   * Messages that start at once get nothing. Default on; `false` turns it off.
+   */
+  queueTicket?: boolean;
+  /**
    * 话题里的跟进消息: while a run is going on in a topic, what a message posted
    * in that topic without a quote-reply or 补充/追加/+ prefix does.
    * `'supplement'` (default) folds it into the run; `'queue'` queues it for

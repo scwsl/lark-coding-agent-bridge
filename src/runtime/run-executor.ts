@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentAdapter, AgentEvent, AgentRun, AgentRunOptions, RunApprovals } from '../agent/types';
 import { ActiveRuns, type RunHandle } from './active-runs';
-import { ProcessPool } from './process-pool';
+import { ProcessPool, type PoolWait } from './process-pool';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { log } from '../core/logger';
 import { agentDescriptor, isAgentKind } from '../agent/registry';
@@ -81,6 +81,8 @@ export interface SubmitRunInput {
   /** See AgentRunOptions.sizeKey. */
   sizeKey?: string;
   nowait?: boolean;
+  /** Told when the run has to wait for a free slot (see ProcessPool.acquire). */
+  onPoolWait?: (wait: PoolWait) => void;
   /** Who this run is for — the person its usage is booked against. */
   actor?: { id: string; name?: string };
   /** The chat the run answers in, for the audit trail. */
@@ -181,7 +183,7 @@ export class RunExecutor {
       throw new RunRejected('run-already-active', 'another run is already active for this scope');
     }
 
-    const release = input.nowait ? this.pool.tryAcquire() : await this.pool.acquire();
+    const release = input.nowait ? this.pool.tryAcquire() : await this.pool.acquire(input.onPoolWait);
     if (!release) {
       releaseScope();
       throw new RunRejected('pool-full', 'process pool is full');

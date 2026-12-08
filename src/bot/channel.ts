@@ -187,7 +187,7 @@ import { ApprovalBroker, type GateContext } from '../runtime/approvals';
 import { ApprovalSocketServer } from '../runtime/approval-socket';
 import { AuditLog } from '../runtime/audit-log';
 import { createApprovalNotifier } from './approval-notifier';
-import { ProcessPool } from '../runtime/process-pool';
+import { ProcessPool, type PoolWait } from '../runtime/process-pool';
 import { fetchQuotedContext, type QuotedContext } from './quote';
 import { ChatContextCursorStore, fetchChatContext, planChatContext } from './chat-context';
 import { lookupMessageThreadId } from './thread-id';
@@ -210,6 +210,7 @@ import {
   addWorkingReaction,
   QueuedReactions,
 } from './reaction';
+import { QueueTicketDesk, queueTicketEnabled } from './queue-ticket';
 import {
   otherSupplementInstruction,
   SUPPLEMENT_INSTRUCTION,
@@ -641,6 +642,10 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   });
   // 稍等 on messages queued behind a running run; off again once they run.
   const queuedReactions = new QueuedReactions(channel);
+  // 排队等候单 for messages that really wait (see queue-ticket.ts).
+  const ticketDesk = new QueueTicketDesk(
+    deps.appPaths?.profileDir ? { file: join(deps.appPaths.profileDir, 'queue-ticket.json') } : {},
+  );
   const pending = new PendingQueue(DEBOUNCE_MS, (scope, queued) => {
     void queuedReactions.release(queued.map((m) => m.messageId));
     // A recall can land after intake but before the queue had the message.
@@ -676,6 +681,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
             threadId: firstMsg.threadId,
           });
         }
+        const batchStartedAt = Date.now();
         await runAgentBatch({
           channel,
           executor,
@@ -700,6 +706,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           activeRuns,
           recalled,
           autoEfforts,
+          ticketDesk,
           ...(knowledge ? { knowledge } : {}),
           ...(deps.appPaths?.profileDir
             ? {
@@ -708,6 +715,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
               }
             : {}),
         });
+        ticketDesk.recordDone(Date.now() - batchStartedAt);
       } catch (err) {
         log.fail('flush', err);
         // Unexpected: the batch never reached the agent. Say so instead of staying silent.
@@ -785,6 +793,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     autoResumer,
     recalled,
     queuedReactions,
+    ticketDesk,
   };
   registerChannelEvents(channel, {
     message: (msg) => intakeMessage({ ...intakeDeps, msg }),
@@ -1248,6 +1257,7 @@ interface IntakeDeps {
   autoResumer?: AutoResumer;
   recalled?: RecalledMessages;
   queuedReactions?: QueuedReactions;
+  ticketDesk?: QueueTicketDesk;
 }
 
 type LogThreadModeOverride = (input: {
@@ -1499,9 +1509,35 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
   const size = pending.push(runScope, runMsg);
-  // Behind a run going on right here: say it was received, it is not lost.
-  const behindRun = Boolean(activeRuns.get(runScope));
-  if (behindRun) deps.queuedReactions?.mark(runMsg.messageId);
+  deps.ticketDesk?.take(runMsg.messageId);
+  // Behind a run going on right here: say it was received, it is not lost —
+  // a person's first message waiting behind it gets a queue ticket, the rest
+  // (and any ticket that could not go out) the 稍等 reaction.
+  const aheadRun = activeRuns.get(runScope);
+  const behindRun = Boolean(aheadRun);
+  if (aheadRun) {
+    const desk = deps.ticketDesk;
+    if (
+      desk &&
+      size === 1 &&
+      senderTypeOf(runMsg) !== 'bot' &&
+      queueTicketEnabled(controls.profileConfig.preferences.queueTicket)
+    ) {
+      const slots = deps.pool.snapshot();
+      void desk
+        .issue(channel, runMsg, {
+          reason: 'scope',
+          busy: slots.active,
+          cap: slots.cap,
+          aheadElapsedMs: Date.now() - aheadRun.startedAt,
+        })
+        .then((ok) => {
+          if (!ok) deps.queuedReactions?.mark(runMsg.messageId);
+        });
+    } else {
+      deps.queuedReactions?.mark(runMsg.messageId);
+    }
+  }
   log.info('intake', 'queued', {
     scope: runScope,
     queueSize: size,
@@ -1846,6 +1882,8 @@ interface RunBatchDeps {
   recalled?: RecalledMessages;
   /** 自动分级 state; unset: runs keep the profile's model and effort. */
   autoEfforts?: AutoEffortStore;
+  /** 排队等候单 desk: a run that waits for a free slot answers with a ticket. */
+  ticketDesk?: QueueTicketDesk;
   /** For the rating call's scratch directory and account. */
   profileDir?: string;
 }
@@ -2478,6 +2516,20 @@ async function submitBatchRun(
         }
       : { pickLevel: async () => ({ sizeHint: unratedSize() }) }),
     onBackgroundTurn: (turn) => run.deliverBackgroundTurn?.(turn) ?? Promise.resolve(),
+    ...(deps.ticketDesk &&
+    senderTypeOf(lastMsg) !== 'bot' &&
+    queueTicketEnabled(controls.profileConfig.preferences.queueTicket)
+      ? {
+          onPoolWait: (wait: PoolWait) => {
+            void deps.ticketDesk?.issue(channel, lastMsg, {
+              reason: 'pool',
+              busy: wait.active,
+              cap: wait.cap,
+              ahead: wait.ahead,
+            });
+          },
+        }
+      : {}),
     observability: {
       profile: controls.profile,
       agent: capability.agentId,
