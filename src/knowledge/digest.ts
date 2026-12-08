@@ -29,7 +29,7 @@ export const DIGEST_MANIFEST = 'notes/global/_manifest.json';
 export interface DigestSource {
   /** sha256 (16 hex) of the raw note's content when it was folded in. */
   hash: string;
-  /** Each entry id of the raw note → the layer note (`<layer>/<topic>`) it went into; null = dropped as a duplicate or stale. */
+  /** Each entry id of the raw note → the layer note (`<layer>/<topic>--<sub>`, older layers `<layer>/<topic>`) it went into; null = dropped as a duplicate or stale. */
   entries: Record<string, string | null>;
 }
 
@@ -39,6 +39,62 @@ export interface DigestManifest {
   updatedAt: number;
   /** Raw note (`<scope>/<topic>`) → how it was folded in. */
   sources: Record<string, DigestSource>;
+}
+
+/**
+ * A layer file's name (without `.md`), as 课堂精练 writes it (主人 2026-12-08):
+ * - `<topic>`: the topic's directory — one line per sub-topic, no entries
+ *   (older layers: the topic itself, `<topic>-2`… its size-cut parts);
+ * - `<topic>--<sub>`: one sub-topic, rules then cases;
+ * - `<topic>--<sub>-2`…: the rest of a sub-topic past its size;
+ * - `<topic>--<sub>--cases` (`-2`…): a sub-topic's cases when they do not fit beside its rules.
+ */
+export interface LayerName {
+  topic: string;
+  sub?: string;
+  cases: boolean;
+  part: number;
+}
+
+/** Lowercase words joined by single hyphens; the last one not all digits (that reads as a part number). */
+const LAYER_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function isLayerSlug(slug: string, max: number): boolean {
+  return slug.length <= max && LAYER_SLUG_RE.test(slug) && !/-\d+$/.test(slug) && slug !== 'cases';
+}
+
+export function parseLayerName(base: string): LayerName | undefined {
+  const pieces = base.split('--');
+  const withPart = (raw: string) => {
+    const match = /^(.*?)(?:-(\d+))?$/.exec(raw)!;
+    return { name: match[1]!, part: match[2] ? Number(match[2]) : 1 };
+  };
+  if (pieces.length === 1) {
+    const { name, part } = withPart(pieces[0]!);
+    return LAYER_SLUG_RE.test(name) ? { topic: name, cases: false, part } : undefined;
+  }
+  const topic = pieces[0]!;
+  if (!LAYER_SLUG_RE.test(topic)) return undefined;
+  if (pieces.length === 2) {
+    const { name, part } = withPart(pieces[1]!);
+    return LAYER_SLUG_RE.test(name) ? { topic, sub: name, cases: false, part } : undefined;
+  }
+  const cases = pieces.length === 3 ? /^cases(?:-(\d+))?$/.exec(pieces[2]!) : null;
+  if (!cases || !LAYER_SLUG_RE.test(pieces[1]!)) return undefined;
+  return { topic, sub: pieces[1]!, cases: true, part: cases[1] ? Number(cases[1]) : 1 };
+}
+
+/**
+ * The note a layer file belongs to, `<scope>/<topic>--<sub>` (or
+ * `<scope>/<topic>`): its parts and its cases file read as one. Anything
+ * else comes back as it is.
+ */
+export function layerNoteKey(name: string): string {
+  const at = name.indexOf('/');
+  if (at < 0 || !isDigestScope(name.slice(0, at))) return name;
+  const parsed = parseLayerName(name.slice(at + 1));
+  if (!parsed) return name;
+  return `${name.slice(0, at)}/${parsed.topic}${parsed.sub ? `--${parsed.sub}` : ''}`;
 }
 
 export function emptyManifest(): DigestManifest {
@@ -102,7 +158,7 @@ export function digestView(manifest: DigestManifest): DigestView {
   return {
     covered,
     topicsOf: (family) => byFamily.get(family) ?? none,
-    sourcesOf: (layerNote) => [...(byTarget.get(layerNote.replace(/-\d+$/, '')) ?? none)],
+    sourcesOf: (layerNote) => [...(byTarget.get(layerNoteKey(layerNote)) ?? none)],
   };
 }
 
