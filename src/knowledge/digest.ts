@@ -135,6 +135,8 @@ export interface DigestView {
   topicsOf: (family: string) => ReadonlySet<string>;
   /** Raw notes folded into a layer note (`global/x`, or a part of it, `global/x-2`). */
   sourcesOf: (layerNote: string) => readonly string[];
+  /** How many sub-topics a topic (`global/x`, owner side included; `global-external/x`) has. */
+  subTopics?: (topic: string) => number;
 }
 
 export function digestView(manifest: DigestManifest): DigestView {
@@ -154,11 +156,21 @@ export function digestView(manifest: DigestManifest): DigestView {
     if (!topics) byFamily.set(family, (topics = new Set()));
     for (const target of Object.values(source.entries)) if (target) topics.add(target);
   }
+  const subs = new Map<string, Set<string>>();
+  for (const target of byTarget.keys()) {
+    const topic = layerTopicOf(target, true);
+    const sub = parseLayerName(target.slice(target.indexOf('/') + 1))?.sub;
+    if (!topic || !sub) continue;
+    let set = subs.get(topic);
+    if (!set) subs.set(topic, (set = new Set()));
+    set.add(sub);
+  }
   const none = new Set<string>();
   return {
     covered,
     topicsOf: (family) => byFamily.get(family) ?? none,
     sourcesOf: (layerNote) => [...(byTarget.get(layerNoteKey(layerNote)) ?? none)],
+    subTopics: (topic) => subs.get(topic)?.size ?? 0,
   };
 }
 
@@ -188,4 +200,39 @@ export class DigestManifestReader {
     this.cached = { mtimeMs: info.mtimeMs, view };
     return view;
   }
+}
+
+/**
+ * A note's rank from read counts (`reads('note:<name>')`): its own reads, its
+ * raw sources' reads, and — a sub-topic file — its share of the reads of its
+ * topic's directory and of an older layer's files of that topic (`x`,
+ * `x-2`…; `global` and `global-owner` counted together), split evenly over
+ * the topic's sub-topics: a re-split layer does not start from nothing, nor
+ * does one much-read topic fill every slot. `keys` are the read-count keys there are.
+ */
+export function layerNoteRank(
+  reads: (key: string) => number,
+  keys: Iterable<string>,
+  digest: Pick<DigestView, 'sourcesOf' | 'subTopics'> | undefined,
+): (name: string) => number {
+  const topics = new Map<string, number>();
+  for (const key of keys) {
+    const topic = key.startsWith('note:') ? layerTopicOf(key.slice('note:'.length), false) : undefined;
+    if (topic) topics.set(topic, (topics.get(topic) ?? 0) + reads(key));
+  }
+  return (name) => {
+    const topic = layerTopicOf(name, true);
+    const inherited = topic ? (topics.get(topic) ?? 0) / Math.max(1, digest?.subTopics?.(topic) ?? 1) : 0;
+    return reads(`note:${name}`) + (digest?.sourcesOf(name) ?? []).reduce((sum, raw) => sum + reads(`note:${raw}`), 0) + inherited;
+  };
+}
+
+/** `<global|global-external>/<topic>` of a layer note: whole-topic files only, or (`sub`) sub-topic files only. */
+function layerTopicOf(name: string, sub: boolean): string | undefined {
+  const at = name.indexOf('/');
+  const scope = name.slice(0, at);
+  if (!(DIGEST_SCOPES as readonly string[]).includes(scope)) return undefined;
+  const parsed = parseLayerName(name.slice(at + 1));
+  if (!parsed || (parsed.sub !== undefined) !== sub) return undefined;
+  return `${scope === GLOBAL_OWNER_SCOPE ? GLOBAL_SCOPE : scope}/${parsed.topic}`;
 }

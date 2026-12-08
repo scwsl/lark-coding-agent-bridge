@@ -260,6 +260,11 @@ export class RecallStore {
     return this.data.seen?.[key]?.first;
   }
 
+  /** Every key with read counts. */
+  keys(): string[] {
+    return Object.keys(this.data.items);
+  }
+
   item(key: string): RecallItem | undefined {
     return this.data.items[key];
   }

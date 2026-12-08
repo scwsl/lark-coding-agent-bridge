@@ -21,6 +21,7 @@ import {
   type DreamExternalLibraryConfig,
 } from '../config/schema';
 import { log } from '../core/logger';
+import { layerNoteRank } from '../knowledge/digest';
 import { maskUrlCredentials } from '../knowledge/libraries';
 import type { KnowledgeStore, MemoryEntry, SkillSummary } from '../knowledge/store';
 import { knowledgeRemoteUrl } from '../knowledge/sync';
@@ -367,9 +368,9 @@ export class DreamService {
     // The notes index lists, within each tier, the most read notes of the last 30 days first.
     this.deps.knowledge.setNoteRank?.(() => {
       const reads = this.recall.counter(NOTE_RANK_DAYS, this.now(), resolveDreamSettings(this.deps.appConfig().preferences?.dreamTuning).auto.timezone);
-      // A layer note starts from what its raw notes were read: new, it would otherwise rank last.
+      // A layer note starts from what its raw notes and its topic's earlier files were read: new, it would otherwise rank last.
       const digest = this.deps.knowledge.cachedDigestView?.();
-      return (name) => reads(`note:${name}`) + (digest?.sourcesOf(name) ?? []).reduce((sum, raw) => sum + reads(`note:${raw}`), 0);
+      return layerNoteRank(reads, this.recall.keys(), digest);
     });
     // …and tells a new note by when it was first seen as well as by its file, which a rewrite renews.
     this.deps.knowledge.setNoteFirstSeen?.(() => (name) => this.recall.firstSeen(`note:${name}`));
