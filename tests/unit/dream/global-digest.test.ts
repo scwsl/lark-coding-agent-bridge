@@ -219,6 +219,27 @@ describe('layer files', () => {
     ]);
   });
 
+  it('reads a sub-topic title ending in brackets back as it was, only part and case suffixes taken off', () => {
+    expect(parseLayerFile('# EMS 配置 · 慢启动（ANTELOPE-9081）\n').subTitle).toBe('慢启动（ANTELOPE-9081）');
+    expect(parseLayerFile('# EMS 配置 · 慢启动（ANTELOPE-9081）（续 2）\n').subTitle).toBe('慢启动（ANTELOPE-9081）');
+    expect(parseLayerFile('# EMS 配置 · 慢启动（案例 3）\n').subTitle).toBe('慢启动');
+    expect(parseLayerFile('# EMS 配置 · 慢启动（案例）\n').subTitle).toBe('慢启动');
+  });
+
+  it('keeps owner-only words out of the public side of shared titles, keywords and summary', () => {
+    const t: LayerTopic = {
+      ...topic([entry(1, 'pvswitch', 'rule', false, 5), entry(2, 'pvswitch', 'rule', true, 5)]),
+      summary: '设备配置、经 net-debug 查库',
+      subs: [{ sub: 'pvswitch', title: 'PV 开关', keywords: 'PVSwitch、192.168.8.99:3100、net-debug' }],
+    };
+    const shown = renderTopic(t, false, '2026-12-08').map((file) => file.body).join('\n');
+    expect(shown).toContain('关键词：PVSwitch\n');
+    expect(shown).toContain('概要：设备配置\n');
+    expect(ownerOnly(shown)).toBe(false);
+    const owner = renderTopic(t, true, '2026-12-08').map((file) => file.body).join('\n');
+    expect(owner).toContain('关键词：PVSwitch、192.168.8.99:3100、net-debug');
+  });
+
   it('moves cases out of a sub-topic past its size, then cuts it between entries', () => {
     const files = renderTopic(topic([entry(1, 'pvswitch'), entry(2, 'pvswitch'), entry(3, 'pvswitch'), entry(5, 'pvswitch', 'case'), entry(6, 'pvswitch', 'case')]), false, '2026-12-08');
     expect(files.map((file) => file.file)).toEqual([

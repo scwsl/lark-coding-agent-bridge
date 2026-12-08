@@ -296,7 +296,7 @@ export function parseLayerFile(raw: string): ParsedLayerFile {
       const at = out.title.lastIndexOf(' · ');
       if (at > 0) {
         out.topicTitle = out.title.slice(0, at).trim();
-        out.subTitle = out.title.slice(at + 3).replace(/（[^（）]*）$/, '').trim();
+        out.subTitle = out.title.slice(at + 3).replace(/（(?:续|案例)(?: \d+)?）$/, '').trim();
       }
       continue;
     }
@@ -764,14 +764,29 @@ function pack(base: string, header: (part: number) => string, heading: string, l
  * not fit, a sub-topic still too big cut between entries — and the
  * directory listing them.
  */
+/**
+ * Titles, keywords and summaries are shared by both sides of an internal
+ * topic; on the public side whatever {@link ownerOnly} keeps to the owner is
+ * left out (a `、`-separated item at a time, a title falls back to the slug).
+ */
+function publicMeta(text: string, fallback = ''): string {
+  if (!ownerOnly(text)) return text;
+  const kept = text.split('、').filter((part) => !ownerOnly(part));
+  return kept.length > 0 && kept.join('、').trim() ? kept.join('、') : fallback;
+}
+
 export function renderTopic(topic: LayerTopic, owner: boolean, updated: string): Array<{ file: string; body: string }> {
   const entries = topic.entries.filter((entry) => entry.owner === owner);
   if (entries.length === 0) return [];
   const scope = scopeFor(topic.layer, owner);
+  const shown = topic.layer === 'internal' && !owner;
+  const title = shown ? publicMeta(topic.title, topic.topic) : topic.title;
+  const summary = shown ? publicMeta(topic.summary) : topic.summary;
   const order = [...topic.subs.map((meta) => meta.sub), ...entries.map((entry) => entry.sub)];
   const subs = [...new Set(order)]
     .map((sub) => topic.subs.find((meta) => meta.sub === sub) ?? (sub === FALLBACK_SUB.sub ? FALLBACK_SUB : { sub, title: sub, keywords: '' }))
-    .filter((meta) => entries.some((entry) => entry.sub === meta.sub));
+    .filter((meta) => entries.some((entry) => entry.sub === meta.sub))
+    .map((meta) => (shown ? { ...meta, title: publicMeta(meta.title, meta.sub), keywords: publicMeta(meta.keywords) } : meta));
   const files: Array<{ file: string; body: string }> = [];
   const listing: string[] = [];
   for (const meta of subs) {
@@ -781,7 +796,7 @@ export function renderTopic(topic: LayerTopic, owner: boolean, updated: string):
     const name = `${topic.topic}--${meta.sub}`;
     const base = `notes/${scope}/${name}`;
     const header = (suffix: string) =>
-      `# ${topic.title} · ${meta.title}${suffix}\n\n课堂精练全局整合层子主题，范围 \`${scope}\`，更新于 ${updated}。同主题的其他子主题见 \`${scope}/${topic.topic}.md\`；每条末尾 ‹…› 是来源原始条目 id。\n` +
+      `# ${title} · ${meta.title}${suffix}\n\n课堂精练全局整合层子主题，范围 \`${scope}\`，更新于 ${updated}。同主题的其他子主题见 \`${scope}/${topic.topic}.md\`；每条末尾 ‹…› 是来源原始条目 id。\n` +
       (meta.keywords ? `\n关键词：${meta.keywords}\n` : '');
     const block = (heading: string, lines: string[]) => (lines.length > 0 ? `\n## ${heading}\n\n${lines.join('\n')}\n` : '');
     const whole = `${header('')}${block(RULES_HEADING, rules)}${block(CASES_HEADING, cases)}`;
@@ -795,8 +810,8 @@ export function renderTopic(topic: LayerTopic, owner: boolean, updated: string):
     listing.push(`- \`${name}\`：${meta.title}（${counts}）${meta.keywords ? `。关键词：${meta.keywords}` : ''}`);
   }
   const directory =
-    `# ${topic.title}\n\n课堂精练全局整合层主题目录，范围 \`${scope}\`，更新于 ${updated}。这个主题按子主题分篇存放（\`${topic.topic}--<子主题>.md\`），按需只读相关的那篇。\n` +
-    (topic.summary ? `\n概要：${topic.summary}\n` : '') +
+    `# ${title}\n\n课堂精练全局整合层主题目录，范围 \`${scope}\`，更新于 ${updated}。这个主题按子主题分篇存放（\`${topic.topic}--<子主题>.md\`），按需只读相关的那篇。\n` +
+    (summary ? `\n概要：${summary}\n` : '') +
     `\n## 子主题\n\n${listing.join('\n')}\n`;
   return [{ file: `notes/${scope}/${topic.topic}.md`, body: directory }, ...files];
 }
