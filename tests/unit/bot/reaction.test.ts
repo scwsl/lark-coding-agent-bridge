@@ -88,3 +88,12 @@ describe('QueuedReactions', () => {
     expect(channel.removeReaction).not.toHaveBeenCalled();
   });
 });
+
+describe('addPinNoiseReaction', () => {
+  it('adds a HUSKY reaction', async () => {
+    const { addPinNoiseReaction } = await import('../../../src/bot/reaction');
+    const channel = fakeChannel();
+    await addPinNoiseReaction(channel, 'om_1');
+    expect(channel.addReaction).toHaveBeenCalledWith('om_1', 'HUSKY');
+  });
+});

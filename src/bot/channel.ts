@@ -206,10 +206,12 @@ import { claimQuotedForTopic, claimedTopicFor, FORWARD_NOTE_HOLD_MS, holdsForNot
 import { adoptCardStream, holdTopicOpener, releaseTopicOpener, takeTopicOpener, topicOpenedNoticeCard } from './topic-opener';
 import {
   addDoneReaction,
+  addPinNoiseReaction,
   addSupplementReaction,
   addWorkingReaction,
   QueuedReactions,
 } from './reaction';
+import { isPinNoiseMessage } from './pin-noise';
 import { QueueTicketDesk, queueTicketEnabled } from './queue-ticket';
 import {
   otherSupplementInstruction,
@@ -1374,6 +1376,13 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     !msg.mentionedBot
   ) {
     log.info('intake', 'skip-no-mention', { scope, chatType: msg.chatType });
+    return;
+  }
+
+  // 「1」「11」「111」是主人把会话顶到最前面用的占位消息：不进 agent，回个哈士奇表情了事。
+  if (isPinNoiseMessage(emsg)) {
+    log.info('intake', 'skip-pin-noise', { scope, msgId: emsg.messageId });
+    void addPinNoiseReaction(channel, emsg.messageId);
     return;
   }
 

@@ -1,7 +1,7 @@
 import type { LarkChannel } from '@larksuite/channel';
 import { log } from '../core/logger';
 
-type ReactionType = 'Typing' | 'DONE' | 'Get' | 'OneSecond';
+type ReactionType = 'Typing' | 'DONE' | 'Get' | 'OneSecond' | 'HUSKY';
 
 async function addReaction(
   channel: LarkChannel,
@@ -127,4 +127,15 @@ export async function removeReaction(
       err: err instanceof Error ? err.message : String(err),
     });
   }
+}
+
+/**
+ * Mark a pin-noise message (「1」「11」「111」, see pin-noise.ts) as handled
+ * without running the agent.
+ */
+export function addPinNoiseReaction(
+  channel: LarkChannel,
+  messageId: string,
+): Promise<string | undefined> {
+  return addReaction(channel, messageId, 'HUSKY');
 }
