@@ -3,16 +3,19 @@
  * runDigest({ full: true })，每次模型调用起一个无工具的 `claude -p`。
  *
  *   pnpm tsup src/dream/digest-full-cli.ts --format esm -d .digest-build --no-config
- *   node .digest-build/digest-full-cli.js <知识库克隆> <受限群 id,逗号分隔> [并发] [full|incremental|rerender]
+ *   node .digest-build/digest-full-cli.js <知识库克隆> <受限群 id,逗号分隔> [并发] [full|incremental|rerender|restructure]
  *   rerender：不调模型，只按当前规则把整合层重新排版、拆分
+ *   restructure：全量重整（第 2 个参数改为 all|internal|external）（./global-restructure）：按主题--子主题重新定目录、归类、合并；
+ *     模型回答缓存在 <克隆>/../restructure-cache/，中断后重跑从断点继续；报告写 <克隆>/../restructure-report.json
  *
  * 写完不提交，由人检查后提交、开 PR。
  */
 import { spawn } from 'node:child_process';
-import { mkdtemp, appendFile } from 'node:fs/promises';
+import { mkdtemp, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readLayer, runDigest, writeTopics } from './global-digest';
+import { runRestructure } from './global-restructure';
 
 const [dir, restrictedArg = '', concurrencyArg = '3', mode = 'full'] = process.argv.slice(2);
 if (!dir) {
@@ -44,6 +47,26 @@ async function run(key: string, prompt: string): Promise<{ text: string } | { er
   });
 }
 
+if (mode === 'restructure') {
+  const cacheDir = join(dir, '..', 'restructure-cache');
+  await mkdir(cacheDir, { recursive: true });
+  const result = await runRestructure({
+    dir,
+    run,
+    now: Date.now(),
+    concurrency: Number(concurrencyArg) || 3,
+    cache: {
+      get: (key) => readFile(join(cacheDir, `${key}.txt`), 'utf8').catch(() => undefined),
+      set: (key, text) => writeFile(join(cacheDir, `${key}.txt`), text, 'utf8'),
+    },
+    log: (line) => void say(line),
+    ...(restrictedArg && ['internal', 'external'].includes(restrictedArg) ? { layers: [restrictedArg as 'internal' | 'external'] } : {}),
+  });
+  await writeFile(join(dir, '..', 'restructure-report.json'), `${JSON.stringify(result, null, 1)}\n`, 'utf8');
+  await say(`restructure done files=${result.files.length} errors=${result.errors.length}`);
+  console.log(JSON.stringify({ files: result.files.length, errors: result.errors, reports: result.reports.map(({ topics, dropped, ...rest }) => ({ ...rest, dropped: dropped.length })) }, null, 1));
+  process.exit(0);
+}
 if (mode === 'rerender') {
   const layer = await readLayer(dir);
   const files = await writeTopics(dir, layer.map((topic) => ({ ...topic, dropped: [], placed: new Map() })), new Date().toISOString().slice(0, 10));

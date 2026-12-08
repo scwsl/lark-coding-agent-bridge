@@ -71,6 +71,12 @@ describe('diaryEntry', () => {
     expect(entry).not.toContain('token');
   });
 
+  it('tells a memory consolidation that went straight in by its commit', () => {
+    const deep = { memory: 0, notes: 0, skills: 0, flags: 0, consolidation: { commit: '0123456789abcdef', updated: 1, merged: 0, deleted: 0, dismissed: 2 } };
+    expect(diaryEntry(input({ deep }))).toContain('记忆整合：改写 1 条、合并 0 组、删除 0 条、关闭标记 2 条，已直接合入（0123456）');
+    expect(diaryWorthWriting(input({ deep }))).toBe(true);
+  });
+
   it('says what waits in a PR and what did not get through', () => {
     const entry = diaryEntry(input({ deep: { memory: 0, notes: 1, skills: 1, flags: 0, viaPr: true, problems: ['知识库：推送失败'] } }));
     expect(entry).toContain('写进待审 Draft PR：笔记 1 条、技能 1 个');

@@ -469,7 +469,7 @@ const MERGE_INSTRUCTIONS = `你在做「课堂精练」的深睡·全局整合�
 规则：
 1. 去重、合并同一件事的不同说法、压缩措辞；不能丢掉仍然有效的事实、数字、命令、路径、例外条件，不能改变意思，不能把结论说得更满。
 2. 每条新条目写一句或一小段完整、可独立理解的中文（600 字以内）；sub 写它所属的子主题；from 写它来自哪些 current 或 incoming 条目的 id。
-3. 子主题按讲的对象划分（一个功能、模块、机制或操作），不按会话、日期、来源系统划分，也不要出现「续」这类篇章式子主题。每个子主题的 rule 条目合计控制在约 1500 字以内，超了就按对象拆成更细的子主题。可以沿用、改名（换新 sub）、拆分 subs 里的子主题，也可以把条目放进 subs 里别的子主题。sub 只用小写字母、数字和单个连字符，32 字以内，不以 -数字 结尾，不叫 cases。
+3. 子主题按讲的对象划分（一个功能、模块、机制或操作），不按会话、日期、来源系统划分，也不要出现「续」这类篇章式子主题。每个子主题的 rule 条目合计控制在约 1500 字以内，超了就按对象拆成更细的子主题；也不要切得太碎：一个子主题一般有三条以上，只有一两条、和别的子主题讲的是同一类对象的，并进去（宁可子主题宽一点，也不要一条一个子主题）。可以沿用、改名（换新 sub）、拆分 subs 里的子主题，也可以把条目放进 subs 里别的子主题。sub 只用小写字母、数字和单个连字符，32 字以内，不以 -数字 结尾，不叫 cases。
 4. kind：长期有效的规则、机制、口径、方法、配置事实写 rule；某一次具体的排查、事件、个案（带日期、SN、单号、某人某次）写 case。案例里能推广的结论要单独提成一条 rule，case 条目只留经过、现象和证据。
 5. current 和 incoming 里的每个 id，要么出现在某条新条目的 from 里，要么写进 dropped 并说明理由（与某条重复、已被更新的说法取代、已过时）。丢弃的不能超过这个主题条目总数的四分之一。
 6. 说法冲突时以更新、更具体、主人本人定的为准，被取代的写进 dropped 并在理由里写明被哪条取代。
@@ -497,6 +497,8 @@ export interface MergeJob {
   scope?: string[];
   current: LayerEntry[];
   incoming: Array<{ id: string; note: string; text: string; sub?: string }>;
+  /** Other topics of the layer an entry may be moved to (全量重整 only). */
+  others?: Array<{ topic: string; title: string }>;
 }
 
 export function mergeJobChars(job: MergeJob): number {
@@ -510,10 +512,12 @@ export function mergeJobChars(job: MergeJob): number {
 }
 
 export function buildMergePrompt(layer: Layer, jobs: readonly MergeJob[], extra?: string): string {
+  const others = jobs.find((job) => job.others)?.others;
   return [
     MERGE_INSTRUCTIONS,
     extra,
     promptSection('layer', { layer: layer === 'external' ? '外部知识层（owner 一律 false）' : '本 bot 知识层' }),
+    others ? promptSection('other_topics', others) : undefined,
     promptSection(
       'topics',
       jobs.map((job) => ({
@@ -541,6 +545,8 @@ export interface MergedTopic {
   dropped: Array<{ id: string; reason: string }>;
   /** Raw entry id → the new layer entry id it went into (absent when dropped). */
   placed: Map<string, string>;
+  /** Entries that belong to another topic of {@link MergeJob.others}, with their sub-topic there. */
+  moved?: Array<{ topic: string; entry: LayerEntry; meta: SubMeta }>;
 }
 
 function strength(text: string): number | undefined {
@@ -573,6 +579,7 @@ export function checkMergedTopic(raw: unknown, job: MergeJob, taken: Set<string>
   if (current.size + incoming.size !== all.size) return { error: `${label}：条目 id 重复，没法对应` };
   const seen = new Set<string>();
   const entries: LayerEntry[] = [];
+  const moves: Array<{ topic: string; entry: LayerEntry }> = [];
   const placed = new Map<string, string>();
   const texts = new Map<string, string>([
     ...job.current.map((entry) => [entry.id, entry.text] as const),
@@ -602,10 +609,13 @@ export function checkMergedTopic(raw: unknown, job: MergeJob, taken: Set<string>
     let id = from.find((old) => current.has(old) && !taken.has(old)) ?? randomBytes(3).toString('hex');
     while (taken.has(id) || (all.has(id) && !current.has(id))) id = randomBytes(3).toString('hex');
     taken.add(id);
-    entries.push({ id, sub, kind, text, sources, owner });
+    const elsewhere = str(entry.topic);
+    if (elsewhere && elsewhere !== job.topic && job.others?.some((other) => other.topic === elsewhere)) {
+      moves.push({ topic: elsewhere, entry: { id, sub, kind, text, sources, owner } });
+    } else entries.push({ id, sub, kind, text, sources, owner });
     for (const source of sources) placed.set(source, id);
   }
-  if (entries.length === 0) return { error: `${label}：合并后没有条目` };
+  if (entries.length === 0 && moves.length === 0) return { error: `${label}：合并后没有条目` };
   const dropped: MergedTopic['dropped'] = [];
   for (const rawDrop of Array.isArray(item.dropped) ? item.dropped : []) {
     const drop = record(rawDrop);
@@ -623,10 +633,15 @@ export function checkMergedTopic(raw: unknown, job: MergeJob, taken: Set<string>
   if (dropped.length > limit) return { error: `${label}：丢弃 ${dropped.length} 条，超过四分之一（上限 ${limit} 条）` };
   // Sub-topic metadata: the model's, then what the topic had, then the slug itself.
   const told = new Map<string, SubMeta>();
+  const toldElsewhere = new Map<string, SubMeta>();
   for (const rawSub of Array.isArray(item.subs) ? item.subs : []) {
     const meta = record(rawSub);
     const sub = str(meta.sub);
-    if (isLayerSlug(sub, MAX_SUB_SLUG)) told.set(sub, { sub, title: line(meta.title, 40), keywords: line(meta.keywords, 160) });
+    const topic = str(meta.topic);
+    if (!isLayerSlug(sub, MAX_SUB_SLUG)) continue;
+    const value = { sub, title: line(meta.title, 40), keywords: line(meta.keywords, 160) };
+    if (topic && topic !== job.topic) toldElsewhere.set(`${topic}/${sub}`, value);
+    else told.set(sub, value);
   }
   const subs: SubMeta[] = [];
   for (const sub of new Set(entries.map((entry) => entry.sub))) {
@@ -643,6 +658,14 @@ export function checkMergedTopic(raw: unknown, job: MergeJob, taken: Set<string>
     entries,
     dropped,
     placed,
+    ...(moves.length > 0
+      ? {
+          moved: moves.map((move) => {
+            const said = toldElsewhere.get(`${move.topic}/${move.entry.sub}`);
+            return { ...move, meta: { sub: move.entry.sub, title: said?.title || move.entry.sub, keywords: said?.keywords ?? '' } };
+          }),
+        }
+      : {}),
   };
 }
 

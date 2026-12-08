@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname } from 'node:path';
 import { nativeSkillDirsFor } from '../agent/native-skills';
 import type { AgentKind } from '../agent/registry';
-import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope } from './digest';
+import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope, layerNoteKey, parseLayerName } from './digest';
 import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile, type SkillSummary } from './store';
 
 export interface KnowledgeContext {
@@ -113,7 +113,7 @@ export async function buildKnowledgeContext(
   const createdAt = input.store.noteCreatedAt?.() ?? ((note: { createdAt?: number }) => note.createdAt);
   const born = new Map(notes.map((note) => [note, createdAt(note) ?? 0]));
   const refresh = [...notes].sort((a, b) => shown(a.name) - shown(b.name) || born.get(b)! - born.get(a)!);
-  // A layer topic split into parts (`x`, `x-2`, …) takes one slot: picked together, listed together.
+  // A layer sub-topic's files (its parts, its cases, its global-owner side) take one slot: picked together, listed together.
   const partsOf = topicGroups(notes);
   const groups = (list: NoteFile[]) => [...new Set(list.map((note) => partsOf.get(note)!))];
   const keptNotes = pickNotes({
@@ -189,12 +189,33 @@ export async function noteCandidates(
   ]);
   const fresh = (notes: NoteFile[]) => notes.filter((note) => !digest.covered.has(note.name));
   const topics = digest.topicsOf(familyOf(sanitizeScopeId(groupId ?? scopeId)));
+  const subTopics = withoutDirectories(layer);
   return {
-    global: layer,
-    external: [...layerExternal, ...fresh(external)],
+    global: subTopics,
+    external: [...withoutDirectories(layerExternal), ...fresh(external)],
     own: fresh([...scopeNotes, ...groupNotes, ...siblingNotes]),
-    concerned: layer.filter((note) => topics.has(note.name)),
+    concerned: subTopics.filter((note) => topics.has(layerNoteKey(note.name))),
   };
+}
+
+/**
+ * Layer notes without the topics' directories (`<scope>/<topic>` next to its
+ * `<scope>/<topic>--<sub>` files): a directory only lists the sub-topics, each
+ * of which is listed on its own. A topic of an older layer (no sub-topic
+ * files) stays.
+ */
+export function withoutDirectories(notes: readonly NoteFile[]): NoteFile[] {
+  const split = new Set<string>();
+  for (const note of notes) {
+    const at = note.name.indexOf('/');
+    const parsed = parseLayerName(note.name.slice(at + 1));
+    if (parsed?.sub) split.add(`${note.name.slice(0, at)}/${parsed.topic}`);
+  }
+  return notes.filter((note) => {
+    const at = note.name.indexOf('/');
+    const parsed = parseLayerName(note.name.slice(at + 1));
+    return !(parsed && !parsed.sub && split.has(`${note.name.slice(0, at)}/${parsed.topic}`));
+  });
 }
 
 /** Names of the notes a block lists (`<scope>/<topic>`), whether it lists them by name or by path. */
@@ -219,22 +240,34 @@ export function knowledgeStub(version: string, snapshot?: string): { unchangedSi
 }
 
 /**
- * Each note → the parts of its layer topic (`global/x`, `global/x-2`, …, in
- * that order), one shared array per topic; a raw note is a topic of its own.
+ * Each note → the files of its layer sub-topic, one shared array per
+ * sub-topic: `global/x--y`, `global/x--y-2`, `global/x--y--cases`, then
+ * `global-owner/x--y`… in that order (an older layer's `x`, `x-2`… the same
+ * way); a raw note is a group of its own.
  */
 export function topicGroups(notes: readonly NoteFile[]): Map<NoteFile, NoteFile[]> {
   const byTopic = new Map<string, NoteFile[]>();
   const out = new Map<NoteFile, NoteFile[]>();
-  const part = (name: string) => Number(/-(\d+)$/.exec(name)?.[1] ?? 1);
+  const order = (name: string) => {
+    const at = name.indexOf('/');
+    const parsed = parseLayerName(name.slice(at + 1));
+    return [name.slice(0, at) === GLOBAL_OWNER_SCOPE ? 1 : 0, parsed?.cases ? 1 : 0, parsed?.part ?? 1];
+  };
   for (const note of notes) {
     const scope = note.name.split('/')[0] ?? '';
-    const key = isDigestScope(scope) ? note.name.replace(/-\d+$/, '') : `\0${note.name}`;
+    // global-owner/ is the owner's side of the same sub-topic.
+    const key = isDigestScope(scope) ? layerNoteKey(note.name).replace(`${GLOBAL_OWNER_SCOPE}/`, `${GLOBAL_SCOPE}/`) : `\0${note.name}`;
     let parts = byTopic.get(key);
     if (!parts) byTopic.set(key, (parts = []));
     if (!parts.includes(note)) parts.push(note);
     out.set(note, parts);
   }
-  for (const parts of byTopic.values()) parts.sort((a, b) => part(a.name) - part(b.name));
+  for (const parts of byTopic.values()) {
+    parts.sort((a, b) => {
+      const [x, y] = [order(a.name), order(b.name)];
+      return x[0]! - y[0]! || x[1]! - y[1]! || x[2]! - y[2]!;
+    });
+  }
   return out;
 }
 

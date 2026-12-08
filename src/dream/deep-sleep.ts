@@ -28,7 +28,7 @@ import type { DreamStateStore, DreamTarget } from './state';
 
 /** 深睡整理's direct target in the knowledge repository: diary, notes consolidation, archive. */
 const DEEP_REPO = 'knowledge:deep';
-/** 深睡·记忆整合: always a Draft PR of its own. */
+/** 深睡·记忆整合: straight onto the default branch with `publish: push`, else a Draft PR of its own. */
 const MEMORY_REPO = 'knowledge:memory';
 /** Between two 记忆整合 PRs, so a rejected one is not proposed again the next night. */
 const MEMORY_COOLDOWN_MS = 3 * 86_400_000;
@@ -64,7 +64,8 @@ export interface DeepSleepHost {
 
 /**
  * 深睡整理, once the night's input is checkpointed and published: 记忆整合
- * as a Draft PR of its own; then, straight onto the default branch, 笔记整合,
+ * (straight onto the default branch with `publish: push`, else as a Draft PR
+ * of its own); then, straight onto the default branch, 笔记整合,
  * 归档 and the diary entry at the top of DREAMS.md. The diary is also kept with
  * the run. Nothing here moves a cursor; a failure is reported and looked at
  * again another night. Returns a line for the run's summary, if any.
@@ -86,11 +87,12 @@ export async function deepSleep(
   // Agent turns only when the run has time left and nobody is waiting for a slot.
   const awake = settings.deepSleep && url && !signal.aborted && !ctx.yielding;
   if (awake) {
-    const consolidation = await consolidateMemory(host, id, url, ctx);
+    const consolidation = await consolidateMemory(host, id, url, { ...ctx, direct: settings.publish === 'push' });
     if (consolidation) {
       diary.deep.consolidation = consolidation;
       if (consolidation.error) notes.push(`记忆整合没做成：${consolidation.error}`);
       else if (consolidation.prUrl) notes.push(`记忆整合 Draft PR：${consolidation.prUrl}`);
+      else if (consolidation.commit) notes.push(`记忆整合已直接合入（${consolidation.commit.slice(0, 7)}）`);
     }
   }
   // With publish: pr the notes being merged are the ones tonight's unmerged PR
@@ -209,15 +211,17 @@ async function digestNotes(
 
 /**
  * 深睡·记忆整合: one turn over the pending flags (and a global memory near
- * its budget), checked operation by operation, as a Draft PR of its own.
- * One at a time: while the last one waits for review, or within a few days
- * of it, nothing new is proposed. Undefined when there was nothing to do.
+ * its budget), checked operation by operation. With `direct` (`publish:
+ * push`, 主人 2026-12-08: 整理的知识直接合并) it goes straight onto the
+ * default branch; otherwise as a Draft PR of its own, one at a time: while
+ * the last one waits for review, or within a few days of it, nothing new is
+ * proposed. Undefined when there was nothing to do.
  */
 async function consolidateMemory(
   host: DeepSleepHost,
   id: string,
   url: string,
-  ctx: { actor: DeepSleepActor; deadline: number; signal: AbortSignal },
+  ctx: { actor: DeepSleepActor; deadline: number; signal: AbortSignal; direct?: boolean },
 ): Promise<NonNullable<DiaryInput['deep']['consolidation']> | undefined> {
   const none = { updated: 0, merged: 0, deleted: 0, dismissed: 0 };
   const earlier = host.state
@@ -225,19 +229,28 @@ async function consolidateMemory(
     .filter((run) => run.id !== id)
     .flatMap((run) => run.targets.filter((target) => target.repo === MEMORY_REPO).map((target) => ({ run, target })));
   for (const { target } of earlier) {
-    if (target.phase === 'committed' || target.phase === 'pushed') return { ...none, skipped: '上一份记忆整合还没开成 PR' };
+    if (target.phase === 'committed' || target.phase === 'pushed') return { ...none, skipped: target.direct ? '上一份记忆整合还没推上去' : '上一份记忆整合还没开成 PR' };
+    // An open PR from before the switch to direct still holds the same flags: wait for it either way.
     if (target.phase === 'pr-created' && target.prUrl) {
       const state = await pullRequestState(host.deps.workDir, target.prUrl);
       if (state !== '已合并' && state !== '已关闭') return { ...none, skipped: `上一份记忆整合 PR 还没审完（${target.prUrl}）` };
     }
   }
-  if (earlier.some(({ run }) => host.now() - run.startedAt < MEMORY_COOLDOWN_MS)) return undefined;
+  if (!ctx.direct && earlier.some(({ run }) => host.now() - run.startedAt < MEMORY_COOLDOWN_MS)) return undefined;
 
   const label = '知识库（记忆整合）';
-  let target: DreamTarget = { repo: MEMORY_REPO, label, branch: `${dreamBranch(id)}-memory`, phase: 'failed', items: 0 };
+  let target: DreamTarget = {
+    repo: MEMORY_REPO,
+    label,
+    branch: `${dreamBranch(id)}-memory`,
+    phase: 'failed',
+    items: 0,
+    ...(ctx.direct ? { direct: true } : {}),
+  };
   const dir = join(host.deps.workDir, 'batches', id, 'memory');
-  const prepared = await prepareCheckout({ repo: MEMORY_REPO, label, url }, dir, target.branch);
+  const prepared = await prepareCheckout({ repo: MEMORY_REPO, label, url }, dir, target.branch, ctx.direct ? { direct: true } : {});
   if ('error' in prepared) return { ...none, error: prepared.error };
+  if (ctx.direct) target = { ...target, branch: prepared.base };
   const flags = await readPendingFlags(dir);
   const files = await readMemoryFiles(dir, flags);
   if (!memoryWorthConsolidating(flags, files)) return undefined;
@@ -261,6 +274,10 @@ async function consolidateMemory(
   const committed = await host.commitTarget(id, target, changed, `记忆整合：改写 ${summary.updated}、合并 ${summary.merged}、删除 ${summary.deleted}、关闭标记 ${summary.dismissed}`);
   if (committed.phase !== 'committed') return { ...summary, error: committed.error ?? '提交失败' };
   const opened = await host.pushAndOpen(id, committed);
+  if (ctx.direct) {
+    if (opened.phase !== 'published' || !opened.commit) return { ...summary, error: opened.error ?? '没推上去，下一轮重试' };
+    return { ...summary, commit: opened.commit };
+  }
   if (!opened.prUrl) return { ...summary, error: opened.error ?? '没开成 PR，下一轮重试' };
   return { ...summary, prUrl: opened.prUrl };
 }

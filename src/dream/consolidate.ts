@@ -109,7 +109,7 @@ export function memoryWorthConsolidating(flags: readonly PendingFlag[], files: r
   return flags.length > 0 || (profile ? memoryChars(profile.entries) >= MEMORY_BUDGET_CHARS * MEMORY_TIDY_RATIO : false);
 }
 
-const INSTRUCTIONS = `你在做「课堂精练」的深睡·记忆整合：flags 是之前整理时挂起的待处理标记（建议合并、冲突、疑似过时），memory 是这些标记涉及的全局记忆（profile）和会话记忆（各 scope）。请逐条处理标记，必要时顺手整理全局记忆里重复、啰嗦的条目。结果会做成 Draft PR，管理员审核合并后才生效。
+const INSTRUCTIONS = `你在做「课堂精练」的深睡·记忆整合：flags 是之前整理时挂起的待处理标记（建议合并、冲突、疑似过时），memory 是这些标记涉及的全局记忆（profile）和会话记忆（各 scope）。请逐条处理标记，必要时顺手整理全局记忆里重复、啰嗦的条目。结果经代码逐条校验后写入知识库，通常直接生效、没有人工审核，所以拿不准的标记宁可保持挂起，不要硬改。
 
 只输出一个 JSON 对象，不要输出任何其他文字，不要调用任何工具，不要读写文件。
 

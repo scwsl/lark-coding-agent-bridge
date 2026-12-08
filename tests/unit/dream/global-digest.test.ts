@@ -89,6 +89,26 @@ describe('global digest checks', () => {
     expect(merged.placed.get('aaaaa4')).toBe(merged.entries[1]!.id);
   });
 
+  it('moves an entry to another topic only when restructuring and the topic is known', () => {
+    const answer = {
+      subs: [{ topic: 'ci', sub: 'runner', title: 'Runner', keywords: 'runner' }],
+      entries: [
+        { sub: 'mvnd', text: '用 mvnd', from: ['aaaaa1', 'aaaaa2'] },
+        { topic: 'ci', sub: 'runner', text: 'CI 在 runner 上跑', from: ['aaaaa3'] },
+        { topic: 'nowhere', sub: 'x', text: '构建锁', from: ['aaaaa4'] },
+      ],
+    };
+    const merged = checkMergedTopic(answer, job({ others: [{ topic: 'ci', title: 'CI' }] }), new Set());
+    if ('error' in merged) throw new Error(merged.error);
+    expect(merged.entries.map((entry) => entry.text)).toEqual(['用 mvnd', '构建锁']);
+    expect(merged.moved).toEqual([{ topic: 'ci', entry: expect.objectContaining({ sub: 'runner', text: 'CI 在 runner 上跑' }), meta: { sub: 'runner', title: 'Runner', keywords: 'runner' } }]);
+    expect(merged.placed.get('aaaaa3')).toBe(merged.moved![0]!.entry.id);
+    const nightly = checkMergedTopic(answer, job(), new Set());
+    if ('error' in nightly) throw new Error(nightly.error);
+    expect(nightly.moved).toBeUndefined();
+    expect(nightly.entries).toHaveLength(3);
+  });
+
   it('files an entry with no usable sub-topic under the catch-all', () => {
     const merged = checkMergedTopic({ entries: [{ sub: 'Bad Sub', text: 'x', from: ['aaaaa1', 'aaaaa2', 'aaaaa3', 'aaaaa4'] }] }, job(), new Set());
     if ('error' in merged) throw new Error(merged.error);

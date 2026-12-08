@@ -214,6 +214,34 @@ describe('buildKnowledgeContext', () => {
     expect(ctx?.truncated).toBe(true);
   });
 
+  it('lists sub-topics, not the topic directories, each sub-topic with its parts, cases and owner side in one slot', async () => {
+    const manifest: DigestManifest = {
+      version: 1,
+      updatedAt: 1,
+      sources: { 'oc_1/ems': { hash: 'h', entries: { a1a1a1: 'global/ems--epo' } } },
+    };
+    const store = fakeStore({
+      manifest,
+      notes: {
+        oc_1: ['ems'],
+        global: ['ems', 'ems--epo--cases', 'ems--epo', 'ems--epo-2', 'ems--pv', 'legacy', 'legacy-2'],
+        'global-owner': ['ems', 'ems--epo'],
+        external: [],
+      },
+    });
+    const ctx = await buildKnowledgeContext({ store, scopeId: 'oc_1', ownerPrivate: true });
+    // The sub-topic this chat went into first (own share), all its files together; directories never.
+    expect(ctx?.notes).toEqual([
+      'global/ems--epo',
+      'global/ems--epo-2',
+      'global/ems--epo--cases',
+      'global-owner/ems--epo',
+      'global/ems--pv',
+      'global/legacy',
+      'global/legacy-2',
+    ]);
+  });
+
   it('names the notes a block lists, by name or by path', () => {
     expect(listedNoteNames({ notesDir: NOTES, notes: ['oc_1/a', 'external/b'] })).toEqual(['oc_1/a', 'external/b']);
     expect(listedNoteNames({ notes: ['/x/oc_1/a.md', '/y/external/b.md'] })).toEqual(['oc_1/a', 'external/b']);

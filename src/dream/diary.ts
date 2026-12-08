@@ -54,6 +54,8 @@ export interface DiaryInput {
     pool?: { entered: number; promoted: number; expired: number; size: number };
     consolidation?: {
       prUrl?: string;
+      /** `publish: push`: the commit it went onto the default branch as. */
+      commit?: string;
       updated: number;
       merged: number;
       deleted: number;
@@ -98,7 +100,7 @@ export function diaryWorthWriting(input: DiaryInput): boolean {
   return (
     deep.memory + deep.notes + deep.skills + deep.flags > 0 ||
     (deep.pool ? deep.pool.entered + deep.pool.promoted + deep.pool.expired > 0 : false) ||
-    Boolean(deep.consolidation?.prUrl) ||
+    Boolean(deep.consolidation?.prUrl || deep.consolidation?.commit) ||
     (deep.notesMerge?.notes ?? 0) > 0 ||
     (deep.archived ?? 0) > 0
   );
@@ -159,7 +161,7 @@ export function diaryEntry(input: DiaryInput): string {
     else if (c.skipped) deepParts.push(`记忆整合跳过（${c.skipped}）`);
     else {
       deepParts.push(
-        `记忆整合：改写 ${c.updated} 条、合并 ${c.merged} 组、删除 ${c.deleted} 条、关闭标记 ${c.dismissed} 条${c.prUrl ? `，待审 Draft PR ${c.prUrl}` : ''}`,
+        `记忆整合：改写 ${c.updated} 条、合并 ${c.merged} 组、删除 ${c.deleted} 条、关闭标记 ${c.dismissed} 条${c.prUrl ? `，待审 Draft PR ${c.prUrl}` : c.commit ? `，已直接合入（${c.commit.slice(0, 7)}）` : ''}`,
       );
     }
   }
