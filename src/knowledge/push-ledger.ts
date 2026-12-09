@@ -18,11 +18,14 @@ interface ScopeEntry {
 }
 
 const MAX_SCOPES = 500;
+/** Questions kept per chat, for follow-ups that borrow their words. */
+const RECENT_QUERIES = 3;
 const STALE_MS = 24 * 60 * 60 * 1000;
 const MAX_TURNS_KEPT = 20;
 
 export class KnowledgePushLedger {
   private readonly scopes = new Map<string, ScopeEntry>();
+  private readonly queries = new Map<string, string[]>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -65,6 +68,20 @@ export class KnowledgePushLedger {
     entry.turns.set(turn, (entry.turns.get(turn) ?? 0) + 1);
     while (entry.turns.size > MAX_TURNS_KEPT) entry.turns.delete(entry.turns.keys().next().value!);
     entry.touched = this.now();
+  }
+
+  /** This chat's last questions (with enough words of their own), oldest first. */
+  recentQueries(scope: string): readonly string[] {
+    return this.queries.get(scope) ?? [];
+  }
+
+  /** Remember a question of this chat for the follow-ups after it. */
+  rememberQuery(scope: string, text: string): void {
+    const kept = (this.queries.get(scope) ?? []).filter((item) => item !== text);
+    kept.push(text);
+    this.queries.delete(scope);
+    this.queries.set(scope, kept.slice(-RECENT_QUERIES));
+    while (this.queries.size > MAX_SCOPES) this.queries.delete(this.queries.keys().next().value!);
   }
 
   /** The scope's record if it belongs to this conversation; a stale or other conversation's record is dropped. */

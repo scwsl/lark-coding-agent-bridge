@@ -168,6 +168,7 @@ import { reportInterruptedRuns } from './interrupted-notice';
 import { RunRegistry } from '../runtime/run-registry';
 import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption } from '../knowledge/inject';
 import { NoteExposure } from '../knowledge/exposure';
+import { retrievalQuery } from '../knowledge/query';
 import { findRelevantNotes } from '../knowledge/relevance';
 import { writeKnowledgeSnapshot } from '../knowledge/snapshot';
 import { getKnowledgeSyncIntervalMinutes, KnowledgeAutoSync } from '../knowledge/auto-sync';
@@ -2271,13 +2272,22 @@ async function prepareBatchPrompt(
     : undefined;
   // Notes matching what is asked now: a section of its own, so the index above keeps its version.
   // The entries pushed word for word are not pushed again into the same conversation.
+  // A short follow-up, a card click or a bare link borrows the words of what came before.
   const conversation = sessions.getRaw(scope)?.sessionId;
+  const retrieval = retrievalQuery({
+    messages: batch.map((m) => m.content),
+    quotes: quotes.map((quote) => quote.content),
+    ...(knowledge ? { recent: knowledge.pushes.recentQueries(scope) } : {}),
+    ...(chatContext ? { context: chatContext.messages.map((message) => message.content) } : {}),
+  });
+  if (knowledge && !retrieval.short) knowledge.pushes.rememberQuery(scope, retrieval.query.slice(0, 1_500));
   const relevantNotes = knowledge
     ? await findRelevantNotes({
         store: knowledge,
         scopeId: scope,
         ownerPrivate,
-        query: batch.map((m) => m.content).join('\n'),
+        query: retrieval.query,
+        context: retrieval.context,
         exclude: knowledge.pushes.given(scope, conversation),
       }).catch((err: unknown) => {
         log.warn('knowledge', 'relevance-failed', { scope, err: String(err) });

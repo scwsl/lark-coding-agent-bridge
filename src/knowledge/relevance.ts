@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { noteCandidates } from './inject';
 import { DEFAULT_MAX_SNIPPETS, parseEntries, pickSnippets, rankEntries, type NoteEntry, type Snippet } from './snippets';
 import type { KnowledgeStore, NoteFile } from './store';
+import type { QueryPart } from './query';
 import { loadSynonyms, queryWeights, terms, type QueryWeights } from './terms';
 
 export { terms } from './terms';
@@ -29,6 +30,8 @@ export interface FindRelevantNotesInput {
   scopeId: string;
   /** What is being asked: the message text (a scheduled job's prompt). */
   query: string;
+  /** Text searched along with it, counted less (`retrievalQuery`: a quote, the previous questions). */
+  context?: readonly QueryPart[];
   limit?: number;
   /** The owner's own private chat: `notes/global-owner/` may match too. */
   ownerPrivate?: boolean;
@@ -54,6 +57,12 @@ const B = 0.75;
 export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<RelevantNotes | undefined> {
   const synonyms = await loadSynonyms(input.store.dir);
   const query = queryWeights(input.query.slice(0, MAX_QUERY_CHARS), synonyms);
+  for (const part of input.context ?? []) {
+    const weight = Math.max(0, Math.min(1, part.weight));
+    for (const [term, w] of queryWeights(part.text.slice(0, MAX_QUERY_CHARS), synonyms)) {
+      if ((query.get(term) ?? 0) < w * weight) query.set(term, w * weight);
+    }
+  }
   if (query.size === 0) return undefined;
   const candidates = await noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate });
   const notes = [...candidates.own, ...candidates.global, ...candidates.external];

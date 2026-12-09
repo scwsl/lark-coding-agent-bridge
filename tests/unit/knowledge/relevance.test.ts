@@ -123,3 +123,20 @@ describe('findRelevantNotes: entries word for word', () => {
     expect(hit?.notes).toContain('global/ev-charger--offline');
   });
 });
+
+describe('findRelevantNotes: words borrowed from before', () => {
+  it('finds the topic of a short follow-up through the text searched along with it', async () => {
+    const { store } = await storeWith({
+      ...Object.fromEntries(FILLER),
+      'oc_1/ev-charger-generation': '# 充电桩代次\n一代桩被当成二代桩时，看 0x15 上报的槽位和型号名。充电桩代次判断。',
+    });
+    expect(await findRelevantNotes({ store, scopeId: 'oc_1', query: '那 EUR 呢' })).toBeUndefined();
+    const hit = await findRelevantNotes({
+      store,
+      scopeId: 'oc_1',
+      query: '那 EUR 呢',
+      context: [{ text: '充电桩一代被当成二代了，看下 0x15', weight: 0.6 }],
+    });
+    expect(hit?.notes[0]).toBe('oc_1/ev-charger-generation');
+  });
+});
