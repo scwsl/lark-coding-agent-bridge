@@ -49,7 +49,14 @@ describe('cleanMessage', () => {
     expect(linkWords('https://alphaess.atlassian.net/browse/ANTELOPE-8827')).toBe('ANTELOPE-8827');
     expect(linkWords('https://github.com/alphaess-developer/antelope/pull/5147')).toBe('alphaess-developer antelope');
     expect(linkWords('https://alphaess.feishu.cn/docx/R2yjbidZEoKyj7xPpBlcJcs3nye')).toBe('');
-    expect(cleanMessage('看下 https://alphaess.feishu.cn/docx/R2yjbidZEoKyj7xPpBlcJcs3nye 这个')).toBe('看下  这个');
+    expect(cleanMessage('看下 https://alphaess.feishu.cn/docx/R2yjbidZEoKyj7xPpBlcJcs3nye 这个')).toBe('看下 这个');
+  });
+
+  it('drops bridge plumbing: speaker labels, empty-message placeholders, mentions, HTML tags, ids and local paths', () => {
+    expect(cleanMessage('[王仕龙 (user)]: <p>azure 太不稳定了</p>\n[王仕龙 (user)]: 时长呢')).toBe('azure 太不稳定了 \n时长呢');
+    expect(cleanMessage('（对方发来一条没有正文的消息——通常是只 @ 了你的唤醒（ping）。请简短回应。）')).toBe('');
+    expect(cleanMessage('@Occam 看下 ou_6dce5acebe068df928d087cb78cda45c 的附件 /Users/user/.lark-channel/profiles/claude/media/a.png')).toBe('看下 的附件');
+    expect(cleanMessage('发邮件给 a@b.com')).toBe('发邮件给 a@b.com');
   });
 });
 

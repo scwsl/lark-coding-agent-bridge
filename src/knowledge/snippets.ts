@@ -59,8 +59,11 @@ export function parseEntries(note: NoteFile, body: string): NoteEntry[] {
 
 const K1 = 1.2;
 const B = 0.75;
-/** An entry that matches only a word or two of the question is a coincidence, not an answer. */
-export const ENTRY_MIN_SCORE = 9;
+/**
+ * An entry that matches only a word or two of the question is a coincidence, not an answer
+ * (offline eval 2026-12-09 over 91 past turns: 9 → 12 pushes ~12% less, mostly weak matches of short questions, for 2 hits fewer).
+ */
+export const ENTRY_MIN_SCORE = 12;
 /** An entry must share at least this many distinct words with the question. */
 const ENTRY_MIN_TERMS = 2;
 /** Entries far weaker than the best one are noise next to it. */

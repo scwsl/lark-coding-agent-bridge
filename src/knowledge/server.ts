@@ -26,7 +26,7 @@ export const HOOK_MAX_PUSHES = 3;
 const HOOK_MAX_SNIPPETS = 2;
 const HOOK_MAX_BYTES = 1_500;
 /** A mid-turn push interrupts work in progress: it has to be a clearer match than one sent with the message. */
-const HOOK_MIN_SCORE = 12;
+const HOOK_MIN_SCORE = 15;
 const KBQ_MAX_SNIPPETS = 5;
 const KBQ_MAX_BYTES = 4_000;
 /** A turn not heard of for this long is over. */

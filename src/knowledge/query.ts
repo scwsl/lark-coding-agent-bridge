@@ -85,7 +85,18 @@ export function cleanMessage(text: string): string {
       return '';
     }
   }
-  return text.replace(/https?:\/\/[^\s<>()（）「」"']+/g, (url) => linkWords(url)).trim();
+  return text
+    // Bridge plumbing in a message: speaker labels of a merged batch, a placeholder for a message without text, HTML tags, ids.
+    .replace(/^\[[^\]\n]{1,40} \((?:user|bot)\)\]:[ \t]*/gm, '')
+    .replace(/^（.*(?:消息|唤醒).*）$/gm, ' ')
+    .replace(/<\/?[a-z_][^>\n]{0,200}>/gi, ' ')
+    .replace(/\b(?:ou|oc|om|on)_[0-9a-f]{8,}\b/g, ' ')
+    .replace(/https?:\/\/[^\s<>()（）「」"']+/g, (url) => linkWords(url))
+    // Who is addressed (`@Occam`, `@_user_1`) and local file paths (attachments) say nothing about the question.
+    .replace(/(?<![\w.])@[^\s@，。,:：]{1,32}/g, ' ')
+    .replace(/(?:~|\/Users|\/home|\/tmp|\/var|\/private)\/[^\s"'，。]+/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
 }
 
 function cardValues(value: unknown, key?: string): string[] {

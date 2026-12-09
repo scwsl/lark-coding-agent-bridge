@@ -51,7 +51,7 @@ const hookLine = (over: Record<string, unknown> = {}) =>
     messageIds: ['om_1'],
     tool: 'Bash',
     input: { command: 'python3 alphaq.py device_site_lookup ALB001022060555' },
-    response: { stdout: '{"code": 6134, "msg": "设备不存在"}' },
+    response: { stdout: '{"code": 6134, "msg": "设备不存在：子租户设备误报未迁移"}' },
     ...over,
   });
 
@@ -117,7 +117,7 @@ describe('KnowledgeSocketServer', () => {
   it('serves kbq searches, and the hook script over the real socket', async () => {
     const { store, server, dir } = await setup();
     await server.listen();
-    const search = await server.answer(JSON.stringify({ op: 'search', query: 'device_site_lookup 6134 设备不存在' }));
+    const search = await server.answer(JSON.stringify({ op: 'search', query: 'device_site_lookup 6134 设备不存在 子租户' }));
     expect(search.ok && search.result?.snippets?.[0]?.id).toBe('bab090');
     store.registerTurn('oc_1', { ownerPrivate: false, messageIds: ['om_1'] });
     const runContext = join(dir, 'run-context.json');
@@ -126,7 +126,7 @@ describe('KnowledgeSocketServer', () => {
       session_id: 's2',
       tool_name: 'Bash',
       tool_input: { command: 'python3 alphaq.py device_site_lookup ALB001022060555' },
-      tool_response: { stdout: '{"code": 6134, "msg": "设备不存在"}' },
+      tool_response: { stdout: '{"code": 6134, "msg": "设备不存在：子租户设备误报未迁移"}' },
     });
     const parsed = JSON.parse(out) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
     expect(parsed.hookSpecificOutput.hookEventName).toBe('PostToolUse');
