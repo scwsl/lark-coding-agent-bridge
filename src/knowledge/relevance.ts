@@ -1,6 +1,10 @@
 import { readFile, stat } from 'node:fs/promises';
 import { noteCandidates } from './inject';
+import { DEFAULT_MAX_SNIPPETS, parseEntries, pickSnippets, rankEntries, type NoteEntry, type Snippet } from './snippets';
 import type { KnowledgeStore, NoteFile } from './store';
+import { loadSynonyms, queryWeights, terms, type QueryWeights } from './terms';
+
+export { terms } from './terms';
 
 /**
  * The notes most likely to bear on one message, found by matching its words
@@ -16,6 +20,8 @@ export interface RelevantNotes {
   notesDir?: string;
   /** Best match first. */
   notes: string[];
+  /** The best single entries, word for word (at most a few, only those above the bar). */
+  snippets?: Snippet[];
 }
 
 export interface FindRelevantNotesInput {
@@ -26,6 +32,12 @@ export interface FindRelevantNotesInput {
   limit?: number;
   /** The owner's own private chat: `notes/global-owner/` may match too. */
   ownerPrivate?: boolean;
+  /** Entries (`<note>#<id>`) this conversation was already given: not pushed again. */
+  exclude?: ReadonlySet<string>;
+  /** At most this many entries pushed (default 3; 0: names only). */
+  maxSnippets?: number;
+  /** Their texts together at most this many bytes. */
+  maxSnippetBytes?: number;
 }
 
 const DEFAULT_LIMIT = 8;
@@ -39,57 +51,72 @@ const MAX_QUERY_CHARS = 4_000;
 const K1 = 1.2;
 const B = 0.75;
 
-const ASCII_STOP = new Set([
-  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'are', 'was', 'not', 'but', 'you', 'can', 'all', 'any',
-  'http', 'https', 'www', 'com', 'md', 'json', 'true', 'false', 'null', 'ok',
-]);
-
-/** Chinese pairs that are grammar, not topic: they match everywhere and say nothing. */
-const CJK_STOP = new Set(
-  (
-    '一下 一个 一些 一直 一样 这个 那个 这些 那些 这样 那样 这里 那里 什么 为什 怎么 怎样 有没 没有 可以 帮我 帮忙 看下 看一 看看 ' +
-    '我们 你们 他们 现在 还有 已经 是不 不是 就是 然后 如果 因为 所以 但是 以及 还是 或者 的话 之前 之后 时候 需要 应该 能不 不能 ' +
-    '下这 个问 问题 是什 么样 了吗 好的 谢谢 收到 我的 你的 一般 其实 比较 非常 直接 下吧 下看 么回 回事 哪个 在哪 哪里 哪些 个平 这台 那台'
-  ).split(' '),
-);
-
 export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<RelevantNotes | undefined> {
-  const query = [...new Set(terms(input.query.slice(0, MAX_QUERY_CHARS)))];
-  if (query.length === 0) return undefined;
+  const synonyms = await loadSynonyms(input.store.dir);
+  const query = queryWeights(input.query.slice(0, MAX_QUERY_CHARS), synonyms);
+  if (query.size === 0) return undefined;
   const candidates = await noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate });
   const notes = [...candidates.own, ...candidates.global, ...candidates.external];
   if (notes.length === 0) return undefined;
   const docs = (await Promise.all(notes.map(loadDoc))).filter((doc): doc is Doc => doc !== undefined);
-  const best = rankDocs(docs, query).slice(0, input.limit ?? DEFAULT_LIMIT);
-  if (best.length === 0) return undefined;
-  const dir = commonDir(best.map((hit) => hit.note));
+  const ranked = rankDocs(docs, query);
+  const best = ranked.slice(0, input.limit ?? DEFAULT_LIMIT);
+  const maxSnippets = input.maxSnippets ?? DEFAULT_MAX_SNIPPETS;
+  let snippets: Snippet[] = [];
+  if (maxSnippets > 0) {
+    const top = ranked[0]?.score ?? 0;
+    const share = new Map(ranked.map((hit) => [hit.note.name, top > 0 ? hit.score / top : 0]));
+    const hits = rankEntries(
+      docs.flatMap((doc) => doc.entries),
+      query,
+      (name) => share.get(name) ?? 0,
+    );
+    snippets = pickSnippets(hits, {
+      max: maxSnippets,
+      ...(input.maxSnippetBytes !== undefined ? { maxBytes: input.maxSnippetBytes } : {}),
+      ...(input.exclude ? { exclude: input.exclude } : {}),
+    });
+  }
+  if (best.length === 0 && snippets.length === 0) return undefined;
+  const dir = commonDir([...best.map((hit) => hit.note), ...snippets.map((snippet) => noteOf(docs, snippet.note))].filter(
+    (note): note is NoteFile => note !== undefined,
+  ));
   return {
     ...(dir ? { notesDir: dir } : {}),
     notes: best.map((hit) => (dir ? hit.note.name : hit.note.path)),
+    ...(snippets.length > 0
+      ? { snippets: dir ? snippets : snippets.map((snippet) => ({ ...snippet, note: noteOf(docs, snippet.note)?.path ?? snippet.note })) }
+      : {}),
   };
+}
+
+function noteOf(docs: readonly Doc[], name: string): NoteFile | undefined {
+  return docs.find((doc) => doc.note.name === name)?.note;
 }
 
 interface Doc {
   note: NoteFile;
   tf: Map<string, number>;
   length: number;
+  entries: NoteEntry[];
 }
 
 /** Notes scoring above the bar, best first. */
-export function rankDocs(docs: readonly Doc[], query: readonly string[]): Array<{ note: NoteFile; score: number }> {
+export function rankDocs(docs: readonly Doc[], query: readonly string[] | QueryWeights): Array<{ note: NoteFile; score: number }> {
   if (docs.length === 0) return [];
+  const weights: QueryWeights = Array.isArray(query) ? new Map(query.map((term) => [term, 1])) : (query as QueryWeights);
   const avg = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length || 1;
   const df = new Map<string, number>();
-  for (const term of query) df.set(term, docs.filter((doc) => doc.tf.has(term)).length);
+  for (const term of weights.keys()) df.set(term, docs.filter((doc) => doc.tf.has(term)).length);
   const scored = docs
     .map((doc) => {
       let score = 0;
-      for (const term of query) {
+      for (const [term, weight] of weights) {
         const tf = doc.tf.get(term);
         if (!tf) continue;
         const n = df.get(term)!;
         const idf = Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
-        score += (idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.length) / avg));
+        score += (weight * idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * doc.length) / avg));
       }
       return { note: doc.note, score };
     })
@@ -99,7 +126,7 @@ export function rankDocs(docs: readonly Doc[], query: readonly string[]): Array<
   return scored.filter((hit) => hit.score >= top * MIN_SHARE_OF_BEST);
 }
 
-/** A note's term counts, title words weighted. */
+/** A note's term counts, title and keyword-line words weighted, and its entries. */
 export function docOf(note: NoteFile, body: string): Doc {
   const tf = new Map<string, number>();
   const add = (term: string, by: number) => tf.set(term, (tf.get(term) ?? 0) + by);
@@ -107,32 +134,10 @@ export function docOf(note: NoteFile, body: string): Doc {
   for (const term of bodyTerms) add(term, 1);
   const topic = note.name.slice(note.name.indexOf('/') + 1);
   const heading = /^#\s+(.+)$/m.exec(body)?.[1] ?? '';
-  for (const term of new Set(terms(`${topic} ${heading}`))) add(term, TITLE_WEIGHT);
-  return { note, tf, length: bodyTerms.length };
-}
-
-/**
- * Words to match on: Latin / digit tokens (and their parts, so `antelope:deploy`
- * also matches `deploy`) and Chinese character pairs — Chinese has no spaces,
- * and pairs catch most words without a dictionary.
- */
-export function terms(text: string): string[] {
-  const out: string[] = [];
-  const lower = text.toLowerCase();
-  for (const token of lower.match(/[a-z0-9][a-z0-9_.:\-]*[a-z0-9]|[a-z0-9]/g) ?? []) {
-    const parts = token.split(/[_.:\-]+/);
-    for (const word of parts.length > 1 ? [token, ...parts] : [token]) {
-      if (word.length < 2 || ASCII_STOP.has(word) || /^\d{1,2}$/.test(word)) continue;
-      out.push(word);
-    }
-  }
-  for (const run of lower.match(/[㐀-鿿]{2,}/g) ?? []) {
-    for (let i = 0; i + 1 < run.length; i++) {
-      const pair = run.slice(i, i + 2);
-      if (!CJK_STOP.has(pair)) out.push(pair);
-    }
-  }
-  return out;
+  // A subtopic's 「关键词：」 line names what it covers, as its title does.
+  const keywords = /^关键词[：:]\s*(.+)$/m.exec(body)?.[1] ?? '';
+  for (const term of new Set(terms(`${topic} ${heading} ${keywords}`))) add(term, TITLE_WEIGHT);
+  return { note, tf, length: bodyTerms.length, entries: parseEntries(note, body) };
 }
 
 const cache = new Map<string, { mtimeMs: number; size: number; doc: Doc }>();

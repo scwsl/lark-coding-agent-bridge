@@ -15,7 +15,7 @@ import { renderText } from '../card/text-renderer';
 import { answerOnlyReply, answerTextOf, finalAnswerState, stripControlMarkers } from '../card/run-state';
 import { AT_INSTRUCTION, OWNER_BRIEF_INSTRUCTION, planAtNotice, planOwnerNotice } from '../card/owner-notify';
 import { deliverCodeNatively } from '../card/code-delivery';
-import { promptSection } from '../agent/prompt';
+import { promptSection, relevantNotesSection } from '../agent/prompt';
 import { buildKnowledgeContext, nativeSkillOption } from '../knowledge/inject';
 import { isCreator } from '../policy/access';
 import { findRelevantNotes } from '../knowledge/relevance';
@@ -466,9 +466,10 @@ async function buildJobPrompt(
   const relevant = store
     ? await findRelevantNotes({ store, scopeId: originScope, ownerPrivate, query: job.prompt }).catch(() => undefined)
     : undefined;
+  const relevantSection = relevant ? relevantNotesSection(relevant) : undefined;
   return [
     ...(knowledge ? [promptSection('bridge_knowledge', knowledge), ''] : []),
-    ...(relevant ? [promptSection('relevant_notes', relevant), ''] : []),
+    ...(relevantSection ? [relevantSection, ''] : []),
     `[定时任务 ${job.id}]`,
     `本次运行由 bridge 调度器在 ${formatDateTime(firedAt)} 触发（${scheduleLabel(job)}），没有人在旁边等着回答追问。`,
     '请直接完成任务并给出可以直接发到群里的结论；需要澄清的地方按最合理的假设推进，并在结论里说明假设。',

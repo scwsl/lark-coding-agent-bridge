@@ -190,4 +190,21 @@ describe('knowledge injection', () => {
     });
     expect(none).not.toContain('relevant_notes');
   });
+
+  it('puts the entries pushed word for word first, without their scores', () => {
+    const prompt = buildAgentPrompt({
+      context: { chatId: 'oc_group', chatType: 'group', senderId: 'ou_user', source: 'im' },
+      relevantNotes: {
+        notesDir: '/k/notes',
+        notes: [],
+        snippets: [{ key: 'global/ev--gen#a1b2c3', note: 'global/ev--gen', id: 'a1b2c3', text: '先看 0x15 的槽位。', score: 21.3 } as never],
+      },
+      userInput: '充电桩代次不对',
+    });
+    const section = prompt.slice(prompt.indexOf('<relevant_notes>'), prompt.indexOf('</relevant_notes>'));
+    expect(section).toContain('先看 0x15 的槽位。');
+    expect(section.indexOf('"snippets"')).toBeLessThan(section.indexOf('"notes"'));
+    expect(section).not.toContain('21.3');
+    expect(section).not.toContain('"key"');
+  });
 });

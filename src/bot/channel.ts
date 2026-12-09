@@ -2270,17 +2270,24 @@ async function prepareBatchPrompt(
       }
     : undefined;
   // Notes matching what is asked now: a section of its own, so the index above keeps its version.
+  // The entries pushed word for word are not pushed again into the same conversation.
+  const conversation = sessions.getRaw(scope)?.sessionId;
   const relevantNotes = knowledge
     ? await findRelevantNotes({
         store: knowledge,
         scopeId: scope,
         ownerPrivate,
         query: batch.map((m) => m.content).join('\n'),
+        exclude: knowledge.pushes.given(scope, conversation),
       }).catch((err: unknown) => {
         log.warn('knowledge', 'relevance-failed', { scope, err: String(err) });
         return undefined;
       })
     : undefined;
+  if (knowledge && relevantNotes?.snippets?.length) {
+    knowledge.pushes.record(scope, conversation, relevantNotes.snippets.map((snippet) => snippet.key));
+    log.info('knowledge', 'snippets', { scope, keys: relevantNotes.snippets.map((snippet) => snippet.key) });
+  }
 
   const prompt = buildPrompt(
     batch,

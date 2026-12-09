@@ -105,13 +105,34 @@ export interface BridgePromptKnowledge {
   truncated?: boolean;
 }
 
+/** What `findRelevantNotes` found for a message: entries word for word, and note names. */
+export interface PromptRelevantNotes {
+  notesDir?: string;
+  notes: string[];
+  snippets?: ReadonlyArray<{ note: string; id: string; text: string }>;
+}
+
+/**
+ * The `<relevant_notes>` section, or nothing when nothing matched. The entries
+ * come first: they are the answer when there is one; the names are where to read on.
+ */
+export function relevantNotesSection(relevant: PromptRelevantNotes): string | undefined {
+  const snippets = (relevant.snippets ?? []).map(({ note, id, text }) => ({ note, id, text }));
+  if (relevant.notes.length === 0 && snippets.length === 0) return undefined;
+  return promptSection('relevant_notes', {
+    ...(snippets.length > 0 ? { snippets } : {}),
+    ...(relevant.notesDir ? { notesDir: relevant.notesDir } : {}),
+    notes: relevant.notes,
+  });
+}
+
 export interface BuildAgentPromptInput {
   context: BridgePromptContext;
   instructions?: string[];
   userInput: string;
   knowledge?: BridgePromptKnowledge;
   /** Notes that match this message's words (`findRelevantNotes`), apart from the versioned index. */
-  relevantNotes?: { notesDir?: string; notes: string[] };
+  relevantNotes?: PromptRelevantNotes;
   chatContext?: BridgePromptChatContext;
   quotedMessages?: BridgePromptQuotedMessage[];
   interactiveCards?: BridgePromptInteractiveCard[];
@@ -126,9 +147,7 @@ export function buildAgentPrompt(input: BuildAgentPromptInput): string {
       ? promptSection('bridge_instructions', input.instructions)
       : undefined,
     input.knowledge ? promptSection('bridge_knowledge', input.knowledge) : undefined,
-    input.relevantNotes && input.relevantNotes.notes.length > 0
-      ? promptSection('relevant_notes', input.relevantNotes)
-      : undefined,
+    input.relevantNotes ? relevantNotesSection(input.relevantNotes) : undefined,
     input.chatContext && input.chatContext.messages.length > 0
       ? promptSection('chat_context', input.chatContext)
       : undefined,

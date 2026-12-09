@@ -5,6 +5,7 @@ import { paths } from '../config/paths';
 import { log } from '../core/logger';
 import { writeFileAtomic } from '../platform/atomic-write';
 import { DigestManifestReader, type DigestView } from './digest';
+import { KnowledgePushLedger } from './push-ledger';
 
 /**
  * Bridge-managed knowledge for one profile: what the bot should remember, and
@@ -61,6 +62,8 @@ const ENTRY_RE = /^-\s*\[([0-9a-f]{6})\]\s*(.*)$/;
 
 export class KnowledgeStore {
   readonly dir: string;
+  /** Entries already pushed word for word into each conversation (`findRelevantNotes`, the tool hook). */
+  readonly pushes = new KnowledgePushLedger();
   private readonly skillSources: SkillSource[] = [];
   private noteRanker: (() => (name: string) => number) | undefined;
   private noteFirstSeen: (() => (name: string) => number | undefined) | undefined;

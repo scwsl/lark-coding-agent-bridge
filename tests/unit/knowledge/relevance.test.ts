@@ -69,3 +69,57 @@ describe('rankDocs', () => {
     expect(rankDocs(docs, ['kafka', '消费']).map((hit) => hit.note.name)[0]).toBe('oc_1/kafka-consumption');
   });
 });
+
+describe('findRelevantNotes: entries word for word', () => {
+  // Entry scores are BM25 over all entries: a realistic number of other entries keeps word weights realistic.
+  const FILLER_ENTRIES = Array.from({ length: 30 }, (_, i) => [
+    `global/filler--part-${i}`,
+    `# 杂项 ${i}\n\n## 规则与机制\n\n- [${String(i).padStart(6, '0')}] 部署流程和日志查询的一般说明，第 ${i} 条。\n- [${String(i + 100).padStart(6, '0')}] 发布前先看变更记录。`,
+  ]);
+  const SUBTOPIC = [
+    '# 充电桩 · 代次判断',
+    '',
+    '关键词：一代桩、二代桩、0x15、型号名',
+    '',
+    '## 规则与机制',
+    '',
+    '- [a1b2c3] 一代桩被当成二代桩时，先看 0x15 上报的槽位和型号名，再看 version。 ‹0f0f0f›',
+    '- [d4e5f6] 解绑充电桩时要清掉槽位配置。 ‹111111›',
+  ].join('\n');
+
+  it('pushes the entry that answers the question, with the note it is from', async () => {
+    const { store } = await storeWith({ ...Object.fromEntries(FILLER_ENTRIES), 'global/ev-charger--generation': SUBTOPIC });
+    const hit = await findRelevantNotes({ store, scopeId: 'oc_1', query: '一代桩被当成二代桩了，帮忙看下 0x15' });
+    expect(hit?.snippets?.[0]).toMatchObject({ note: 'global/ev-charger--generation', id: 'a1b2c3', key: 'global/ev-charger--generation#a1b2c3' });
+    expect(hit?.snippets?.[0]?.text).not.toContain('‹');
+  });
+
+  it('does not push again what the conversation was given, and pushes none when told so', async () => {
+    const { store } = await storeWith({ ...Object.fromEntries(FILLER_ENTRIES), 'global/ev-charger--generation': SUBTOPIC });
+    const query = '一代桩被当成二代桩了，帮忙看下 0x15';
+    const again = await findRelevantNotes({ store, scopeId: 'oc_1', query, exclude: new Set(['global/ev-charger--generation#a1b2c3']) });
+    expect(again?.snippets?.map((snippet) => snippet.id) ?? []).not.toContain('a1b2c3');
+    const namesOnly = await findRelevantNotes({ store, scopeId: 'oc_1', query, maxSnippets: 0 });
+    expect(namesOnly?.snippets).toBeUndefined();
+    expect(namesOnly?.notes[0]).toBe('global/ev-charger--generation');
+  });
+
+  it("weights a subtopic's keyword line like its title", async () => {
+    const { store } = await storeWith({
+      ...Object.fromEntries(FILLER),
+      'global/x--a': '# 某主题\n\n关键词：削峰、需量控制\n\n## 规则与机制\n\n- [aaaaaa] 一条无关的说明。',
+      'global/x--b': '# 另一主题\n\n## 规则与机制\n\n- [bbbbbb] 正文里提了一句削峰。',
+    });
+    const hit = await findRelevantNotes({ store, scopeId: 'oc_1', query: '削峰和需量控制怎么配' });
+    expect(hit?.notes[0]).toBe('global/x--a');
+  });
+
+  it('matches through synonyms', async () => {
+    const { store } = await storeWith({
+      ...Object.fromEntries(FILLER),
+      'global/ev-charger--offline': '# 充电桩离线\n\n## 规则与机制\n\n- [cccccc] 充电桩离线时先看储能 0x15 的 EVC 段。',
+    });
+    const hit = await findRelevantNotes({ store, scopeId: 'oc_1', query: 'EVC offline 了' });
+    expect(hit?.notes).toContain('global/ev-charger--offline');
+  });
+});
