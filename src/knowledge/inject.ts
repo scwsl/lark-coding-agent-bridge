@@ -4,6 +4,7 @@ import { nativeSkillDirsFor } from '../agent/native-skills';
 import type { AgentKind } from '../agent/registry';
 import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope, layerNoteKey, parseLayerName } from './digest';
 import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile, type SkillSummary } from './store';
+import { topicMap } from './topic-map';
 
 export interface KnowledgeContext {
   /**
@@ -19,7 +20,12 @@ export interface KnowledgeContext {
   skills?: SkillRef[];
   /** Where the notes live: note `x/y` is `<notesDir>/x/y.md`. */
   notesDir?: string;
-  /** Topic notes (课堂精练), names only: `external/…` came from other bots' libraries. */
+  /**
+   * The map of the knowledge base: one line per topic of the layer
+   * (`global/<topic>`, its directory), `<name>：<title>——<summary>（N 篇）`.
+   */
+  topics?: string[];
+  /** The notes this chat used most (its own raw notes, the layer sub-topics its knowledge went into), names only. */
   notes?: string[];
   /** Set when notes were dropped to stay inside the budget. */
   truncated?: boolean;
@@ -67,21 +73,12 @@ const SKILL_INDEX_MAX_CHARS = 16_000;
 /** 课前学习 writes what it learned from other bots under `notes/external/`; every chat may read it. */
 const EXTERNAL_NOTES_SCOPE = 'external';
 /**
- * The notes index has four shares (主人 2026-11-05):
- * - global: the 全局知识整合层 (`notes/global/`, and `notes/global-owner/` in
- *   the owner's private chat), the most read of the last 30 days first;
- * - external: other bots' knowledge — `notes/global-external/` and whatever of
- *   `notes/external/` is not folded in yet — the most read first;
- * - own: this chat's raw notes not folded in yet (the newest knowledge), then
- *   the layer topics this chat's notes went into;
- * - refresh: the least shown of everything listable
- *   ({@link KnowledgeStore.noteExposures}), newest first among equals, so a
- *   note gone quiet comes round again.
- * Raw notes the layer covers are listed through it, never on their own. A
- * share with fewer notes than its slots leaves them to the others.
+ * The index is a map of every topic of the layer plus the notes this chat
+ * used most (主人 2026-12-09, replacing four shares of 120 names): what a
+ * message is about is found by `findRelevantNotes`, which pushes the entries
+ * themselves; the index says what the knowledge base covers.
  */
-const NOTE_SHARES = { global: 40, external: 30, own: 30, refresh: 20 } as const;
-const MAX_NOTES = Object.values(NOTE_SHARES).reduce((sum, slots) => sum + slots, 0);
+const OWN_NOTES = 10;
 
 /**
  * Assemble what the agent should know before answering, or `undefined` when
@@ -104,24 +101,13 @@ export async function buildKnowledgeContext(
     input.store.listSkills(),
     noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate }),
   ]);
-  // The notes read most lately first (课堂精练's recall counts); ties keep this topic's, the chat's, then other topics' order.
-  const globalNotes = input.store.rankNotes(candidates.global);
-  const externalNotes = input.store.rankNotes(candidates.external);
+  // This chat's own notes, the most read first: its raw notes not folded in yet, then the layer sub-topics its knowledge went into.
   const ownNotes = [...input.store.rankNotes(candidates.own), ...input.store.rankNotes(candidates.concerned)];
-  const notes = [...new Set([...ownNotes, ...globalNotes, ...externalNotes])];
-  const shown = input.store.noteExposures?.() ?? (() => 0);
-  const createdAt = input.store.noteCreatedAt?.() ?? ((note: { createdAt?: number }) => note.createdAt);
-  const born = new Map(notes.map((note) => [note, createdAt(note) ?? 0]));
-  const refresh = [...notes].sort((a, b) => shown(a.name) - shown(b.name) || born.get(b)! - born.get(a)!);
-  // A layer sub-topic's files (its parts, its cases, its global-owner side) take one slot: picked together, listed together.
-  const partsOf = topicGroups(notes);
-  const groups = (list: NoteFile[]) => [...new Set(list.map((note) => partsOf.get(note)!))];
-  const keptNotes = pickNotes({
-    own: groups(ownNotes),
-    global: groups(globalNotes),
-    external: groups(externalNotes),
-    refresh: groups(refresh),
-  }).flat();
+  // A layer sub-topic's files (its parts, its cases, its global-owner side) count as one, listed together.
+  const partsOf = topicGroups([...ownNotes, ...candidates.global]);
+  const ownGroups = [...new Set(ownNotes.map((note) => partsOf.get(note)!))];
+  const keptNotes = ownGroups.slice(0, OWN_NOTES).flat();
+  const topics = await topicMap(candidates.topics).catch(() => []);
   const chat = [...group, ...topic];
 
   const budgeted = applyBudget(profile, chat, input.maxChars ?? DEFAULT_MAX_CHARS);
@@ -132,7 +118,8 @@ export async function buildKnowledgeContext(
     budgeted.profile.length === 0 &&
     budgeted.chat.length === 0 &&
     trimmedSkills.length === 0 &&
-    keptNotes.length === 0
+    keptNotes.length === 0 &&
+    topics.length === 0
   ) {
     return undefined;
   }
@@ -141,8 +128,9 @@ export async function buildKnowledgeContext(
     ...(budgeted.profile.length > 0 ? { profileMemory: budgeted.profile } : {}),
     ...(budgeted.chat.length > 0 ? { chatMemory: budgeted.chat } : {}),
     ...(trimmedSkills.length > 0 ? { skills: trimmedSkills } : {}),
-    ...notesIndex(keptNotes),
-    ...(budgeted.truncated || ownSkills.length > trimmedSkills.length || notes.length > keptNotes.length ? { truncated: true } : {}),
+    ...notesIndex(keptNotes, candidates.topics),
+    ...(topics.length > 0 ? { topics } : {}),
+    ...(budgeted.truncated || ownSkills.length > trimmedSkills.length || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
   };
   return { version: knowledgeVersion(body), ...body };
 }
@@ -162,6 +150,8 @@ export interface NoteCandidates {
   own: NoteFile[];
   /** The layer notes (among {@link global}) this chat's notes went into. */
   concerned: NoteFile[];
+  /** The layer's topic directories (`global/<topic>`, `global-external/<topic>`, `global-owner/<topic>` in the owner's private chat). */
+  topics: NoteFile[];
 }
 
 /**
@@ -195,6 +185,7 @@ export async function noteCandidates(
     external: [...withoutDirectories(layerExternal), ...fresh(external)],
     own: fresh([...scopeNotes, ...groupNotes, ...siblingNotes]),
     concerned: subTopics.filter((note) => topics.has(layerNoteKey(note.name))),
+    topics: [...directoriesOf(layer), ...directoriesOf(layerExternal)],
   };
 }
 
@@ -216,6 +207,12 @@ export function withoutDirectories(notes: readonly NoteFile[]): NoteFile[] {
     const parsed = parseLayerName(note.name.slice(at + 1));
     return !(parsed && !parsed.sub && split.has(`${note.name.slice(0, at)}/${parsed.topic}`));
   });
+}
+
+/** The topic directories among layer notes: `<scope>/<topic>` next to its `<scope>/<topic>--<sub>` files. */
+export function directoriesOf(notes: readonly NoteFile[]): NoteFile[] {
+  const kept = new Set(withoutDirectories(notes));
+  return notes.filter((note) => !kept.has(note));
 }
 
 /** Names of the notes a block lists (`<scope>/<topic>`), whether it lists them by name or by path. */
@@ -271,63 +268,24 @@ export function topicGroups(notes: readonly NoteFile[]): Map<NoteFile, NoteFile[
   return out;
 }
 
-export type NoteShares<T> ={ [share in keyof typeof NOTE_SHARES]?: readonly T[] };
-
-/**
- * The notes that make the index, {@link MAX_NOTES} at most: each share's
- * first {@link NOTE_SHARES} slots (a note in two lists is taken once), then
- * the slots left go round the shares in turn.
- */
-export function pickNotes<T>(lists: NoteShares<T>): T[] {
-  const order = ['own', 'global', 'external', 'refresh'] as const;
-  const taken = new Set<T>();
-  const shares = new Map(order.map((share) => [share, 0]));
-  const queues = new Map(order.map((share) => [share, [...(lists[share] ?? [])]]));
-  const take = (share: (typeof order)[number]): boolean => {
-    const queue = queues.get(share)!;
-    while (queue.length > 0) {
-      const note = queue.shift()!;
-      if (taken.has(note)) continue;
-      taken.add(note);
-      shares.set(share, shares.get(share)! + 1);
-      return true;
-    }
-    return false;
-  };
-  // Least shown first: such a note that is also among the most read leaves its own share a slot for the next one.
-  for (const share of ['refresh', 'own', 'global', 'external'] as const) {
-    while (shares.get(share)! < NOTE_SHARES[share] && take(share));
-  }
-  let room = MAX_NOTES - taken.size;
-  while (room > 0) {
-    let any = false;
-    for (const share of order) {
-      if (room > 0 && take(share)) {
-        room--;
-        any = true;
-      }
-    }
-    if (!any) break;
-  }
-  // Listed own, global, then external, each most read first, whichever share took them: when everything fits, the order still means something.
-  const listed = new Set([...(lists.own ?? []), ...(lists.global ?? []), ...(lists.external ?? []), ...(lists.refresh ?? [])]);
-  return [...listed].filter((note) => taken.has(note));
-}
-
 /**
  * Notes as names under one directory instead of one absolute path each. The
  * store always lays them out that way; should one ever not fit, every note is
  * listed by its full path instead.
  */
-function notesIndex(notes: Array<{ name: string; path: string }>): Pick<KnowledgeContext, 'notesDir' | 'notes'> {
-  if (notes.length === 0) return {};
-  const first = notes[0]!;
+function notesIndex(
+  notes: Array<{ name: string; path: string }>,
+  topics: Array<{ name: string; path: string }> = [],
+): Pick<KnowledgeContext, 'notesDir' | 'notes'> {
+  // The map names topics under the same directory: give it even when no note is listed.
+  const first = notes[0] ?? topics[0];
+  if (!first) return {};
   const suffix = `/${first.name}.md`;
   const dir = first.path.endsWith(suffix) ? first.path.slice(0, -suffix.length) : undefined;
   if (dir && notes.every((note) => note.path === `${dir}/${note.name}.md`)) {
-    return { notesDir: dir, notes: notes.map((note) => note.name) };
+    return { notesDir: dir, ...(notes.length > 0 ? { notes: notes.map((note) => note.name) } : {}) };
   }
-  return { notes: notes.map((note) => note.path) };
+  return notes.length > 0 ? { notes: notes.map((note) => note.path) } : {};
 }
 
 function toSkillRef(skill: SkillSummary): SkillRef {
