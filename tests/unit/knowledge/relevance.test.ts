@@ -104,6 +104,29 @@ describe('findRelevantNotes: entries word for word', () => {
     expect(namesOnly?.notes[0]).toBe('global/ev-charger--generation');
   });
 
+  it("shows the best note's closest entries to an explicit search, even below the bar", async () => {
+    const { store } = await storeWith({
+      ...Object.fromEntries(FILLER_ENTRIES),
+      'global/ev-charger--generation': SUBTOPIC,
+      'global/ems--missing-0x04': [
+        '# EMS · 0x04 不上报',
+        '',
+        '## 规则与机制',
+        '',
+        '- [f0f0f0] 从机电池通讯丢失时设备一直不上报 0x04，重启 EMS 无效。',
+        '- [e1e1e1] 判断设备有没有上报 0x04，要看 TD 里的记录。',
+        '- [d2d2d2] 并机使能取自 capabilities。',
+      ].join('\n'),
+    });
+    // A bar out of reach stands in for a search of two words against the bar set for whole messages.
+    const query = '0x04 不上报';
+    const barred = await findRelevantNotes({ store, scopeId: 'oc_1', query, minSnippetScore: 100 });
+    expect(barred?.notes[0]).toBe('global/ems--missing-0x04');
+    expect(barred?.snippets).toBeUndefined();
+    const searched = await findRelevantNotes({ store, scopeId: 'oc_1', query, minSnippetScore: 100, leadNoteSnippets: 2 });
+    expect(searched?.snippets?.map((snippet) => snippet.id)).toEqual(['f0f0f0', 'e1e1e1']);
+  });
+
   it("weights a subtopic's keyword line like its title", async () => {
     const { store } = await storeWith({
       ...Object.fromEntries(FILLER),

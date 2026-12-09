@@ -45,6 +45,12 @@ export interface FindRelevantNotesInput {
   minSnippetScore?: number;
   /** Notes counted as fully on topic whatever the words say (the knowledge bound to the skill being used). */
   boostNotes?: ReadonlySet<string>;
+  /**
+   * At least this many entries of the best-matching note, whatever their score
+   * — for an explicit search (`kbq`). The bar is set for whole messages: a search
+   * of two or three words cannot reach it even when the note it names ranks first.
+   */
+  leadNoteSnippets?: number;
 }
 
 const DEFAULT_LIMIT = 8;
@@ -52,6 +58,8 @@ const DEFAULT_LIMIT = 8;
 const MIN_SCORE = 6;
 /** A match far weaker than the best one is noise next to it. */
 const MIN_SHARE_OF_BEST = 0.35;
+/** A lead note's entry far weaker than its best one is not worth showing. */
+const LEAD_MIN_SHARE_OF_BEST = 0.5;
 /** Words in a note's name or first heading say what it is about: counted this many times over. */
 const TITLE_WEIGHT = 3;
 const MAX_QUERY_CHARS = 4_000;
@@ -80,17 +88,20 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
     const top = ranked[0]?.score ?? 0;
     const share = new Map(ranked.map((hit) => [hit.note.name, top > 0 ? hit.score / top : 0]));
     const boost = input.boostNotes;
-    const hits = rankEntries(
-      docs.flatMap((doc) => doc.entries),
-      query,
-      (name) => (boost?.has(name) ? 1 : (share.get(name) ?? 0)),
-      input.minSnippetScore,
-    );
+    const noteShare = (name: string): number => (boost?.has(name) ? 1 : (share.get(name) ?? 0));
+    const entries = docs.flatMap((doc) => doc.entries);
+    let hits = rankEntries(entries, query, noteShare, input.minSnippetScore);
+    const lead = leadEntries(entries, query, noteShare, ranked[0]?.note.name, input.leadNoteSnippets ?? 0);
+    if (lead.length > 0) {
+      const leading = new Set(lead.map((hit) => hit.entry));
+      hits = [...lead, ...hits.filter((hit) => !leading.has(hit.entry))];
+    }
     snippets = pickSnippets(hits, {
       max: maxSnippets,
       ...(input.maxSnippetBytes !== undefined ? { maxBytes: input.maxSnippetBytes } : {}),
       ...(input.exclude ? { exclude: input.exclude } : {}),
     });
+    if (lead.length > 0) snippets.sort((a, b) => b.score - a.score);
   }
   if (best.length === 0 && snippets.length === 0) return undefined;
   const dir = commonDir([...best.map((hit) => hit.note), ...snippets.map((snippet) => noteOf(docs, snippet.note))].filter(
@@ -103,6 +114,23 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
       ? { snippets: dir ? snippets : snippets.map((snippet) => ({ ...snippet, note: noteOf(docs, snippet.note)?.path ?? snippet.note })) }
       : {}),
   };
+}
+
+/**
+ * The best `count` entries of note `name` sharing at least one word with the
+ * question, scored like all others (same word weights across the whole library).
+ */
+function leadEntries(
+  entries: readonly NoteEntry[],
+  query: QueryWeights,
+  noteShare: (name: string) => number,
+  name: string | undefined,
+  count: number,
+): Array<{ entry: NoteEntry; score: number }> {
+  if (count <= 0 || !name) return [];
+  const own = rankEntries(entries, query, noteShare, 0, { minTerms: 1, minShareOfBest: 0 }).filter((hit) => hit.entry.note.name === name);
+  const best = own[0]?.score ?? 0;
+  return own.filter((hit) => hit.score >= best * LEAD_MIN_SHARE_OF_BEST).slice(0, count);
 }
 
 function noteOf(docs: readonly Doc[], name: string): NoteFile | undefined {

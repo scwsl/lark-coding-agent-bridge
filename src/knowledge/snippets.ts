@@ -76,6 +76,13 @@ const OFF_TOPIC_NOTE_FACTOR = 0.45;
 /** Rules say what to do; cases say what happened once. */
 const CASE_FACTOR = 0.9;
 
+export interface RankEntriesOptions {
+  /** Distinct question words an entry must share (default 2). */
+  minTerms?: number;
+  /** Entries below this share of the best one are dropped (default 0.5; 0 keeps all). */
+  minShareOfBest?: number;
+}
+
 /**
  * Entries scoring above the bar, best first. `noteShare(name)` is how well
  * the entry's note matched the question, from 0 (not at all) to 1 (the best).
@@ -85,7 +92,10 @@ export function rankEntries(
   query: QueryWeights,
   noteShare: (name: string) => number = () => 0,
   minScore: number = ENTRY_MIN_SCORE,
+  options: RankEntriesOptions = {},
 ): Array<{ entry: NoteEntry; score: number }> {
+  const minTerms = options.minTerms ?? ENTRY_MIN_TERMS;
+  const minShareOfBest = options.minShareOfBest ?? ENTRY_MIN_SHARE_OF_BEST;
   if (entries.length === 0 || query.size === 0) return [];
   const avg = entries.reduce((sum, entry) => sum + entry.length, 0) / entries.length || 1;
   const df = new Map<string, number>();
@@ -108,7 +118,7 @@ export function rankEntries(
       const idf = Math.log(1 + (entries.length - n + 0.5) / (n + 0.5));
       score += (weight * idf * tf * (K1 + 1)) / (tf + K1 * (1 - B + (B * entry.length) / avg));
     }
-    if (matched < ENTRY_MIN_TERMS) continue;
+    if (matched < minTerms) continue;
     const share = Math.max(0, Math.min(1, noteShare(entry.note.name)));
     score *= OFF_TOPIC_NOTE_FACTOR + (1 - OFF_TOPIC_NOTE_FACTOR) * share;
     if (entry.section === 'case') score *= CASE_FACTOR;
@@ -116,7 +126,7 @@ export function rankEntries(
   }
   scored.sort((a, b) => b.score - a.score);
   const top = scored[0]?.score ?? 0;
-  return scored.filter((hit) => hit.score >= top * ENTRY_MIN_SHARE_OF_BEST);
+  return scored.filter((hit) => hit.score >= top * minShareOfBest);
 }
 
 export interface PickSnippetsOptions {

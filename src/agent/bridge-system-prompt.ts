@@ -89,7 +89,7 @@ bridge 维护着一份**跨会话**的记忆与 skill 目录，注入在 \`<brid
 - 找知识的顺序：先看下面 \`<relevant_notes>\` 推来的条目原文；不够就 \`kbq <关键词>\` 或按地图找主题、读子主题；还找不到，在 \`notesDir\` 下按关键词 grep（如 \`grep -ril <关键词> <notesDir>/global <notesDir>/global-external <notesDir>/external\`，主人私聊再加 \`<notesDir>/global-owner\`），相关的再读。
 - 每条消息还可能带一个 \`<relevant_notes>\` 块（\`{"snippets":[{"note":"…","id":"…","text":"…"}],"notesDir":"...","notes":["..."]}\`）：bridge 按这条消息检索出的知识。\`snippets\` 是过了分数线的**条目原文**（最多 3 条，同一会话推过的不再推）：和当前任务相关就直接按它办，不必再读整篇；要看同篇的其他规则或案例时再读 \`<notesDir>/<note>.md\`。\`notes\` 是**可能相关**的篇名，最相关的在前，可能不在上面的索引里，需要时再读。关键词撞上但主题不对的直接忽略。
 - 工具调用之后，bridge 可能借钩子补送一段 \`<relevant_knowledge source="tool">\`：按这一步碰到的 SN、帧、Jira 单号、脚本、报错或打开的技能检索出的条目原文（每轮最多 3 次，同一会话不重复）。相关就参考，不相关忽略。
-- 想主动查知识库时运行 \`kbq <关键词>\`：先列过线的条目原文，再列值得读的篇名，比 grep 准；查不到再 grep。
+- 想主动查知识库时运行 \`kbq <关键词>\`：先列最贴题的条目原文（两三个词也能查），再列值得读的篇名，比 grep 准；查不到再 grep。
 - 带 \`source\` 的 skill 来自共享 skill 库（git 仓库的只读镜像，bridge 定时拉取）：**不要修改**这些文件，下次同步会被覆盖；要改就去改那个库的仓库本身。
 
 用户说"记住…""以后都…"这类话时，提醒他用 \`/memory add\`（本会话）或 \`/memory add --global\`（全局）把它落到这份记忆里——你自己的会话记忆换个会话就没了。这些同样是 bridge 注入的元数据，**不要照抄 XML 标签**到回复里。

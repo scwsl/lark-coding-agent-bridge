@@ -114,6 +114,13 @@ describe('KnowledgeSocketServer', () => {
     ]);
   });
 
+  it("shows the best note's closest entries to a kbq search of two words", async () => {
+    const { server } = await setup();
+    const search = await server.answer(JSON.stringify({ op: 'search', query: 'lookup 6134' }));
+    expect(search.ok && search.result?.notes?.[0]).toBe('global/alphaq--lookup');
+    expect(search.ok && search.result?.snippets?.map((snippet) => snippet.id)).toEqual(['bab090']);
+  });
+
   it('serves kbq searches, and the hook script over the real socket', async () => {
     const { store, server, dir } = await setup();
     await server.listen();

@@ -29,6 +29,8 @@ const HOOK_MAX_BYTES = 1_500;
 const HOOK_MIN_SCORE = 15;
 const KBQ_MAX_SNIPPETS = 5;
 const KBQ_MAX_BYTES = 4_000;
+/** `kbq` is asked for: the best note's closest entries always show, even for a search of two words. */
+const KBQ_LEAD_SNIPPETS = 2;
 /** A turn not heard of for this long is over. */
 const TURN_TTL_MS = 3 * 60 * 60 * 1000;
 
@@ -177,6 +179,7 @@ export class KnowledgeSocketServer {
       query,
       maxSnippets: KBQ_MAX_SNIPPETS,
       maxSnippetBytes: KBQ_MAX_BYTES,
+      leadNoteSnippets: KBQ_LEAD_SNIPPETS,
     });
     if (turn && result?.snippets?.length) {
       const session = typeof msg.session === 'string' && msg.session ? msg.session : turn.conversation;

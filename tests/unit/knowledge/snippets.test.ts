@@ -53,6 +53,13 @@ describe('rankEntries', () => {
     const entries = [...parseEntries(note('global/ev--gen'), SUBTOPIC), ...FILLER];
     expect(rankEntries(entries, queryWeights('好的，谢谢'))).toEqual([]);
   });
+
+  it('keeps entries sharing a single word when told to', () => {
+    const entries = [...parseEntries(note('global/ev--gen'), SUBTOPIC), ...FILLER];
+    const query = queryWeights('槽位');
+    expect(rankEntries(entries, query, () => 1, 0)).toEqual([]);
+    expect(rankEntries(entries, query, () => 1, 0, { minTerms: 1, minShareOfBest: 0 }).map((hit) => hit.entry.id)).toContain('a1b2c3');
+  });
 });
 
 describe('pickSnippets', () => {

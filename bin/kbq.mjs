@@ -49,7 +49,7 @@ socket.on('data', (chunk) => {
   if (!answer.ok) fail(`检索失败（${answer.reason}）`);
   const result = answer.result;
   if (!result || ((result.snippets ?? []).length === 0 && (result.notes ?? []).length === 0)) {
-    console.log('没有过线的知识条目。换几个关键词再试，或按地图打开主题目录。');
+    console.log('没有相关的知识条目。换几个关键词再试，或按地图打开主题目录。');
     process.exit(0);
   }
   if (result.notesDir) console.log(`notesDir: ${result.notesDir}\n`);
