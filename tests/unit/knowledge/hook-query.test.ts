@@ -44,6 +44,8 @@ describe('entities / errorLines', () => {
   it('reads error lines of a string or a Bash result', () => {
     expect(errorLines('fine\n{"code": 6134, "msg": "设备不存在"}')).toEqual(['{"code": 6134, "msg": "设备不存在"}']);
     expect(errorLines({ stdout: 'all good' })).toEqual([]);
+    expect(errorLines(' Test Files  1 failed | 13 passed (14)\n      Tests  1 failed | 104 passed (105)\nTests run: 104, Failures: 1, Errors: 0')).toEqual([]);
+    expect(errorLines('Tests  1 failed | 104 passed (105)\nError: connect ECONNREFUSED 127.0.0.1:3306')).toEqual(['Error: connect ECONNREFUSED 127.0.0.1:3306']);
   });
 });
 

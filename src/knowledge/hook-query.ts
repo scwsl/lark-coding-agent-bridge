@@ -110,6 +110,12 @@ export function entities(command: string): string[] {
   return out.filter((item) => !SHELL_WORDS.has(item.toLowerCase()));
 }
 
+/**
+ * A test runner's tally (`Tests  1 failed | 104 passed (105)`, `Tests run: 104, Failures: 1`):
+ * it says something failed, but its counts match whatever note mentions those numbers.
+ */
+const TEST_TALLY_RE = /\b\d+\s+(?:passed|failed|skipped|todo|total)\b|\bTests run:|\bFailures:\s*\d/i;
+
 /** Lines of a tool's output that say something failed: the error's words find the note about it. */
 export function errorLines(response: unknown): string[] {
   const text = responseText(response);
@@ -117,7 +123,8 @@ export function errorLines(response: unknown): string[] {
   const lines = text
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line.length >= 6 && /(error|exception|denied|refused|failed|not found|timeout|失败|异常|报错|拒绝|不存在|超时|code["=: ]+\d{3,})/i.test(line));
+    .filter((line) => line.length >= 6 && /(error|exception|denied|refused|failed|not found|timeout|失败|异常|报错|拒绝|不存在|超时|code["=: ]+\d{3,})/i.test(line))
+    .filter((line) => !TEST_TALLY_RE.test(line));
   return lines.slice(0, 3).map((line) => line.slice(0, 160));
 }
 
