@@ -35,7 +35,8 @@ export function hookQuery(tool: string, input: Record<string, unknown>, response
   if (tool === 'Read') {
     const path = str(input.file_path) ?? '';
     const skillDir = /\/([^/]+)\/SKILL\.md$/.exec(path)?.[1];
-    if (skillDir && !KNOWLEDGE_PATH.test(path)) return { query: words(skillDir), skill: skillDir };
+    // The bridge's own skills sit under the knowledge directory too; only its notes are knowledge already.
+    if (skillDir && !/\/knowledge\/notes\//.test(path)) return { query: words(skillDir), skill: skillDir };
     return undefined;
   }
   if (tool === 'Grep') {
@@ -53,6 +54,39 @@ export function hookQuery(tool: string, input: Record<string, unknown>, response
     return { query: [...new Set(found)].join(' ').slice(0, MAX_QUERY_CHARS) };
   }
   return undefined;
+}
+
+/** A note file of the knowledge base in a path or command: `<scope>/<note>`. */
+const NOTE_FILE_RE = /\/knowledge\/notes\/([\w.-]+)\/([a-z0-9][a-z0-9-]*)\.md\b/g;
+
+/** What the agent did with the knowledge base on its own in one tool call: notes it read, or a search over the notes. */
+export type KnowledgeUse = { read: string[] } | { grep: string };
+
+/**
+ * A tool call reading the knowledge base (for the push log: did the pushes
+ * spare the agent its own search, and which notes did it end up reading).
+ */
+export function knowledgeUse(tool: string, input: Record<string, unknown>): KnowledgeUse | undefined {
+  if (tool === 'Read') {
+    const notes = noteFiles(str(input.file_path) ?? '');
+    return notes.length > 0 ? { read: notes } : undefined;
+  }
+  if (tool === 'Grep') {
+    const path = str(input.path) ?? '';
+    return KNOWLEDGE_PATH.test(path) ? { grep: (str(input.pattern) ?? '').slice(0, 200) } : undefined;
+  }
+  if (tool === 'Bash') {
+    const command = str(input.command) ?? '';
+    if (!KNOWLEDGE_PATH.test(command)) return undefined;
+    if (/(?:^|[\s|;&(])(?:grep|egrep|rg|ag)\s/.test(command)) return { grep: command.replace(/\s+/g, ' ').slice(0, 200) };
+    const notes = noteFiles(command);
+    return notes.length > 0 ? { read: notes } : undefined;
+  }
+  return undefined;
+}
+
+function noteFiles(text: string): string[] {
+  return [...new Set([...text.matchAll(NOTE_FILE_RE)].map((m) => `${m[1]}/${m[2]}`))];
 }
 
 /**

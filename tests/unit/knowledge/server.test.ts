@@ -97,6 +97,23 @@ describe('KnowledgeSocketServer', () => {
     expect(await server.answer(hookLine())).toEqual({ ok: false, reason: 'budget' });
   });
 
+  it('logs the agent reading the notes, searching them and opening skills, even past the push budget', async () => {
+    const { store, server, pushLog, dir } = await setup();
+    store.registerTurn('oc_1', { ownerPrivate: false, messageIds: ['om_1'] });
+    for (let i = 0; i < HOOK_MAX_PUSHES; i++) store.pushes.countTurnPush('oc_1', 's1', 'om_1');
+    const notes = join(dir, 'knowledge', 'notes');
+    expect(await server.answer(hookLine({ tool: 'Read', input: { file_path: `${notes}/global/alphaq--lookup.md` } }))).toEqual({ ok: true });
+    expect(await server.answer(hookLine({ tool: 'Grep', input: { pattern: '6134', path: `${notes}/global` } }))).toEqual({ ok: true });
+    expect(await server.answer(hookLine({ tool: 'Skill', input: { skill: 'antelope:alphaq' } }))).toEqual({ ok: false, reason: 'budget' });
+    await pushLog.flush();
+    const lines = (await readFile(join(dir, 'kb-push.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    expect(lines.map((line) => [line.source, line.notes ?? line.query ?? line.skill])).toEqual([
+      ['read', ['global/alphaq--lookup']],
+      ['grep', '6134'],
+      ['skill', 'antelope:alphaq'],
+    ]);
+  });
+
   it('serves kbq searches, and the hook script over the real socket', async () => {
     const { store, server, dir } = await setup();
     await server.listen();

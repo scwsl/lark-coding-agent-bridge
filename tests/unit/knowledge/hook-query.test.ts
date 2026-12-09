@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entities, errorLines, hookQuery } from '../../../src/knowledge/hook-query.js';
+import { entities, errorLines, hookQuery, knowledgeUse } from '../../../src/knowledge/hook-query.js';
 
 describe('hookQuery', () => {
   it('searches with the skill a call opens', () => {
@@ -44,5 +44,32 @@ describe('entities / errorLines', () => {
   it('reads error lines of a string or a Bash result', () => {
     expect(errorLines('fine\n{"code": 6134, "msg": "设备不存在"}')).toEqual(['{"code": 6134, "msg": "设备不存在"}']);
     expect(errorLines({ stdout: 'all good' })).toEqual([]);
+  });
+});
+
+describe('knowledgeUse', () => {
+  const notes = '/u/.lark-channel/profiles/claude/knowledge/notes';
+  it('names the notes a Read or a shell read opens', () => {
+    expect(knowledgeUse('Read', { file_path: `${notes}/global/ev-charger--generation.md` })).toEqual({ read: ['global/ev-charger--generation'] });
+    expect(knowledgeUse('Bash', { command: `sed -n 1,40p ${notes}/global/a--b.md; cat ~/.lark-channel/profiles/claude/knowledge/notes/oc_x/c.md` })).toEqual({
+      read: ['global/a--b', 'oc_x/c'],
+    });
+  });
+
+  it('takes a grep over the notes as the agent searching on its own', () => {
+    expect(knowledgeUse('Grep', { pattern: '充电桩', path: `${notes}/global` })).toEqual({ grep: '充电桩' });
+    expect(knowledgeUse('Bash', { command: `grep -ril 0x04 ${notes}/global ${notes}/global-external` })).toEqual({
+      grep: `grep -ril 0x04 ${notes}/global ${notes}/global-external`,
+    });
+  });
+
+  it('ignores everything else, skills under the knowledge directory included', () => {
+    expect(knowledgeUse('Read', { file_path: '/src/app.ts' })).toBeUndefined();
+    expect(knowledgeUse('Read', { file_path: '/u/.lark-channel/profiles/claude/knowledge/skills/x/SKILL.md' })).toBeUndefined();
+    expect(hookQuery('Read', { file_path: '/u/.lark-channel/profiles/claude/knowledge/skills/antelope-x/SKILL.md' })).toEqual({
+      query: 'antelope x',
+      skill: 'antelope-x',
+    });
+    expect(knowledgeUse('Bash', { command: 'ls -la' })).toBeUndefined();
   });
 });

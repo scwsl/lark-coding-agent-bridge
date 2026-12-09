@@ -1,7 +1,7 @@
 import { existsSync, unlinkSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { log } from '../core/logger';
-import { hookQuery } from './hook-query';
+import { hookQuery, knowledgeUse } from './hook-query';
 import type { PushLog } from './push-log';
 import { findRelevantNotes, type RelevantNotes } from './relevance';
 import type { KnowledgeStore, KnowledgeTurnInfo } from './store';
@@ -128,11 +128,20 @@ export class KnowledgeSocketServer {
     const scope = msg.scope as string;
     const session = typeof msg.session === 'string' && msg.session ? msg.session : turn.conversation;
     const turnKey = turn.messageIds[0] ?? scope;
-    if (this.store.pushes.turnPushes(scope, turnKey) >= HOOK_MAX_PUSHES) return { ok: false, reason: 'budget' };
     const tool = typeof msg.tool === 'string' ? msg.tool : '';
     const input = msg.input && typeof msg.input === 'object' ? (msg.input as Record<string, unknown>) : {};
+    // The agent reading the knowledge base itself: logged (did the pushes spare it the search?), nothing to push.
+    const use = knowledgeUse(tool, input);
+    if (use) {
+      if ('read' in use) this.pushLog?.append({ scope, source: 'read', keys: [], notes: use.read, tool });
+      else this.pushLog?.append({ scope, source: 'grep', keys: [], tool, query: use.grep });
+      return { ok: true };
+    }
     const q = hookQuery(tool, input, msg.response);
     if (!q) return { ok: true };
+    // Which notes get read after a skill is opened is what binds them to it (课堂精练, `skill-bindings`).
+    if (q.skill) this.pushLog?.append({ scope, source: 'skill', keys: [], tool, skill: q.skill });
+    if (this.store.pushes.turnPushes(scope, turnKey) >= HOOK_MAX_PUSHES) return { ok: false, reason: 'budget' };
     const skill = q.skill ? await this.skillContext(q.skill) : undefined;
     const result = await findRelevantNotes({
       store: this.store,

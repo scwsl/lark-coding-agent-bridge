@@ -66,6 +66,8 @@ export interface DiaryInput {
     };
     notesMerge?: { notes: number; into: number; lifted: number; dropped: number; error?: string };
     archived?: number;
+    /** 检索调优: skill bindings rebuilt, synonym groups added. */
+    retrieval?: { bindings?: { skills: number; added: number; removed: number }; synonyms?: number; error?: string };
   };
   rejected: readonly DreamRejection[];
 }
@@ -102,7 +104,8 @@ export function diaryWorthWriting(input: DiaryInput): boolean {
     (deep.pool ? deep.pool.entered + deep.pool.promoted + deep.pool.expired > 0 : false) ||
     Boolean(deep.consolidation?.prUrl || deep.consolidation?.commit) ||
     (deep.notesMerge?.notes ?? 0) > 0 ||
-    (deep.archived ?? 0) > 0
+    (deep.archived ?? 0) > 0 ||
+    Boolean(deep.retrieval?.bindings || deep.retrieval?.synonyms)
   );
 }
 
@@ -173,6 +176,15 @@ export function diaryEntry(input: DiaryInput): string {
     }
   }
   if (deep.archived) deepParts.push(`归档长期没人读的笔记 ${deep.archived} 篇（archive/notes/，可随时移回）`);
+  const r = deep.retrieval;
+  if (r && (r.bindings || r.synonyms || r.error)) {
+    const parts = [
+      r.bindings ? `技能绑定 ${r.bindings.skills} 个技能（新增 ${r.bindings.added}、去掉 ${r.bindings.removed} 条）` : undefined,
+      r.synonyms ? `同义词新增 ${r.synonyms} 组` : undefined,
+      r.error ? `有部分没做成（${r.error}）` : undefined,
+    ].filter(Boolean);
+    deepParts.push(`检索调优：${parts.join('，')}`);
+  }
   lines.push('', `**深睡**：${deepParts.join('；')}。`);
 
   const counts = rejectionCounts(input.rejected);

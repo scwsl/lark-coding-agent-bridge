@@ -21,6 +21,7 @@ import {
 } from './consolidate';
 import { diaryEntry, diaryWorthWriting, writeDiary, type DiaryInput } from './diary';
 import { runDigest } from './global-digest';
+import { tuneRetrieval, type RetrievalTuneResult } from './retrieval-tune';
 import { dreamBranch, prepareCheckout, pullRequestState, writeChangelog } from './publish';
 import type { RecallStore } from './recall';
 import { deepChangelogEntry } from './report';
@@ -121,6 +122,29 @@ export async function deepSleep(
       logLines.push(...digested.lines);
       if (digested.summary.error) notes.push(`全局整合有部分没做成：${digested.summary.error}`);
     }
+    // 检索调优 on the layer as just rebuilt: skill bindings, and synonyms from the turns nothing pushed matched.
+    if (host.now() < ctx.deadline && !signal.aborted) {
+      const restricted = new Set(Object.keys(host.deps.profileConfig().access.restrictedChats ?? {}).map(sanitizeScopeId));
+      const tuned = await tuneRetrieval(
+        {
+          knowledge: host.deps.knowledge,
+          restricted,
+          now: host.now(),
+          run: (key, prompt) => host.runAgent(`dream:${id}:tune-${key}`, prompt, ctx.actor, Math.max(0, ctx.deadline - host.now()), signal),
+        },
+        dir,
+      ).catch((err: unknown): RetrievalTuneResult => ({ files: [], lines: [], error: err instanceof Error ? err.message : String(err) }));
+      if (tuned.files.length > 0 || tuned.error) {
+        diary.deep.retrieval = {
+          ...(tuned.bindings ? { bindings: { skills: tuned.bindings.skills, added: tuned.bindings.added, removed: tuned.bindings.removed } } : {}),
+          ...(tuned.synonyms ? { synonyms: tuned.synonyms } : {}),
+          ...(tuned.error ? { error: tuned.error } : {}),
+        };
+      }
+      files.push(...tuned.files);
+      logLines.push(...tuned.lines);
+      if (tuned.error) notes.push(`检索调优有部分没做成：${tuned.error}`);
+    }
   }
   // 归档 after the merges (a merged note changed tonight, a folded one is
   // gone), and observed before it: should the push fail, the notes are
@@ -156,6 +180,7 @@ export async function deepSleep(
   const parts = [
     diary.deep.notesMerge?.notes ? `全局整合 ${diary.deep.notesMerge.notes} 篇笔记进 ${diary.deep.notesMerge.into} 个主题` : undefined,
     diary.deep.archived ? `归档 ${diary.deep.archived} 篇` : undefined,
+    diary.deep.retrieval?.bindings || diary.deep.retrieval?.synonyms ? '检索调优' : undefined,
     'file' in written ? '梦境日记' : undefined,
   ].filter(Boolean);
   const items = (diary.deep.notesMerge?.into ?? 0) + (diary.deep.archived ?? 0);

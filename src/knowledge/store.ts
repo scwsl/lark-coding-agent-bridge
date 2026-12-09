@@ -81,6 +81,11 @@ export class KnowledgeStore {
     this.turnRegistry = turnRegistry;
   }
 
+  /** Where pushes are logged, if anywhere (课堂精练 reads it back: skill bindings, the synonym review). */
+  get pushLogPath(): string | undefined {
+    return this.pushLog?.path;
+  }
+
   /** Log one push (see {@link setPushTracking}); nothing when no log is set. */
   logPush(record: Omit<PushLogRecord, 'at'>): void {
     this.pushLog?.append(record);

@@ -11,7 +11,7 @@ let cached: { at: number; root: string; dirs: ReadonlySet<string> } | undefined;
  * minute; empty when the directory cannot be read.
  */
 export function claudeNativeSkillDirs(env: NodeJS.ProcessEnv = process.env, now = Date.now()): ReadonlySet<string> {
-  const root = join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills');
+  const root = claudeNativeSkillRoot(env);
   if (cached && cached.root === root && now - cached.at < TTL_MS) return cached.dirs;
   let dirs: ReadonlySet<string>;
   try {
@@ -25,4 +25,9 @@ export function claudeNativeSkillDirs(env: NodeJS.ProcessEnv = process.env, now 
   }
   cached = { at: now, root, dirs };
   return dirs;
+}
+
+/** Where Claude Code keeps the skills it lists on its own. */
+export function claudeNativeSkillRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills');
 }
