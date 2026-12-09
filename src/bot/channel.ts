@@ -168,7 +168,9 @@ import { reportInterruptedRuns } from './interrupted-notice';
 import { RunRegistry } from '../runtime/run-registry';
 import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption } from '../knowledge/inject';
 import { NoteExposure } from '../knowledge/exposure';
+import { PushLog } from '../knowledge/push-log';
 import { retrievalQuery } from '../knowledge/query';
+import { KnowledgeSocketServer } from '../knowledge/server';
 import { findRelevantNotes } from '../knowledge/relevance';
 import { writeKnowledgeSnapshot } from '../knowledge/snapshot';
 import { getKnowledgeSyncIntervalMinutes, KnowledgeAutoSync } from '../knowledge/auto-sync';
@@ -413,6 +415,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const knowledge = deps.appPaths?.knowledgeDir
     ? new KnowledgeStore(deps.appPaths.knowledgeDir)
     : undefined;
+  let knowledgeSocket: KnowledgeSocketServer | undefined;
   // How often each note was listed to the agent: the index shows the least shown in turn.
   const noteExposure = knowledge && deps.appPaths?.knowledgeDir
     ? new NoteExposure(join(dirname(deps.appPaths.knowledgeDir), 'note-exposure.json'))
@@ -422,6 +425,16 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     if (noteExposure) {
       await noteExposure.load();
       knowledge.setNoteExposure({ shown: () => noteExposure.asOf(Date.now()), record: (names) => noteExposure.record(names) });
+    }
+    // Knowledge pushes are logged for the daily report; the tool hook of a run searches over kb.sock.
+    if (deps.appPaths?.profileDir) {
+      const pushLog = new PushLog(join(deps.appPaths.profileDir, 'kb-push.jsonl'));
+      knowledgeSocket = new KnowledgeSocketServer(knowledge, join(deps.appPaths.profileDir, 'kb.sock'), pushLog);
+      await knowledgeSocket.listen().catch((err: unknown) => {
+        log.warn('knowledge', 'socket-listen-failed', { err: String(err) });
+        knowledgeSocket = undefined;
+      });
+      knowledge.setPushTracking(pushLog, knowledgeSocket);
     }
     // Create the skeleton up front so `/skills` has a directory to point at and
     // `/knowledge bind` has something to commit.
@@ -1093,6 +1106,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       controls.approvals = undefined;
       controls.audit = undefined;
       await approvalSocket?.close().catch(log.swallow('bridge', 'approval-socket-close-failed'));
+      await knowledgeSocket?.close().catch(log.swallow('knowledge', 'socket-close-failed'));
       // Keep the durable copy: the next process (or the rebuilt channel after
       // /reconnect) picks the queued messages up again.
       pending.stop();
@@ -2294,9 +2308,19 @@ async function prepareBatchPrompt(
         return undefined;
       })
     : undefined;
-  if (knowledge && relevantNotes?.snippets?.length) {
-    knowledge.pushes.record(scope, conversation, relevantNotes.snippets.map((snippet) => snippet.key));
-    log.info('knowledge', 'snippets', { scope, keys: relevantNotes.snippets.map((snippet) => snippet.key) });
+  if (knowledge) {
+    const keys = relevantNotes?.snippets?.map((snippet) => snippet.key) ?? [];
+    if (keys.length > 0) {
+      knowledge.pushes.record(scope, conversation, keys);
+      log.info('knowledge', 'snippets', { scope, keys });
+    }
+    knowledge.logPush({ scope, source: 'prompt', keys, notes: relevantNotes?.notes ?? [], query: retrieval.query });
+    // The tool hook of this turn may search again mid-turn (kb.sock): it names these messages.
+    knowledge.registerTurn(scope, {
+      ownerPrivate,
+      ...(conversation ? { conversation } : {}),
+      messageIds: batch.map((m) => m.messageId),
+    });
   }
 
   const prompt = buildPrompt(

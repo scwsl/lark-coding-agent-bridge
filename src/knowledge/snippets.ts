@@ -81,6 +81,7 @@ export function rankEntries(
   entries: readonly NoteEntry[],
   query: QueryWeights,
   noteShare: (name: string) => number = () => 0,
+  minScore: number = ENTRY_MIN_SCORE,
 ): Array<{ entry: NoteEntry; score: number }> {
   if (entries.length === 0 || query.size === 0) return [];
   const avg = entries.reduce((sum, entry) => sum + entry.length, 0) / entries.length || 1;
@@ -108,7 +109,7 @@ export function rankEntries(
     const share = Math.max(0, Math.min(1, noteShare(entry.note.name)));
     score *= OFF_TOPIC_NOTE_FACTOR + (1 - OFF_TOPIC_NOTE_FACTOR) * share;
     if (entry.section === 'case') score *= CASE_FACTOR;
-    if (score >= ENTRY_MIN_SCORE) scored.push({ entry, score });
+    if (score >= minScore) scored.push({ entry, score });
   }
   scored.sort((a, b) => b.score - a.score);
   const top = scored[0]?.score ?? 0;

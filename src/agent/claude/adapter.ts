@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { log } from '../../core/logger';
@@ -159,6 +159,8 @@ export class ClaudeAdapter implements AgentAdapter {
         : undefined,
       // 话题发送守卫：对所有人的轮次都生效（有 run-context 才装）。
       opts.runContextFile ? topicSendHookSettings() : undefined,
+      // 中途知识推送：工具调用后按 SN、帧、报错、技能再检索一次（bridge 的 kb.sock 在才装）。
+      opts.runContextFile ? knowledgeHookSettings(opts.runContextFile) : undefined,
     );
     const settingsFile = settings ? writeSettingsFile(settings) : undefined;
     if (settingsFile) args.push('--settings', settingsFile.path);
@@ -609,8 +611,30 @@ export function topicSendHookSettings(root: string = bridgeRoot(), nodeBinary: s
   };
 }
 
+/**
+ * 中途知识推送（PostToolUse）：bin/kb-hook.mjs 把工具调用交给 bridge 的知识检索服务
+ * （profile 目录下的 kb.sock，与 run-context 目录同级），命中就把条目原文作为附加上下文交回。
+ * 服务没起（socket 不在）就不装。
+ */
+export function knowledgeHookSettings(
+  runContextFile: string,
+  root: string = bridgeRoot(),
+  nodeBinary: string = process.execPath,
+): HookSettings | undefined {
+  const socket = join(dirname(dirname(runContextFile)), 'kb.sock');
+  if (!existsSync(socket)) return undefined;
+  const script = join(root, 'bin', 'kb-hook.mjs');
+  return {
+    hooks: {
+      PostToolUse: [
+        { matcher: 'Bash|Grep|Read|Skill', hooks: [{ type: 'command', command: `"${nodeBinary}" "${script}" "${socket}"`, timeout: 5 }] },
+      ],
+    },
+  };
+}
+
 interface HookSettings {
-  hooks: { PreToolUse: unknown[] };
+  hooks: { PreToolUse?: unknown[]; PostToolUse?: unknown[] };
 }
 
 /** Pull an inline `--settings <json>` out of an argv list. */
@@ -627,7 +651,9 @@ function splitSettingsArg(argv: string[]): { args: string[]; settings?: HookSett
 export function mergeHookSettings(...parts: (HookSettings | undefined)[]): HookSettings | undefined {
   const present = parts.filter((p): p is HookSettings => Boolean(p));
   if (present.length === 0) return undefined;
-  return { hooks: { PreToolUse: present.flatMap((p) => p.hooks?.PreToolUse ?? []) } };
+  const pre = present.flatMap((p) => p.hooks?.PreToolUse ?? []);
+  const post = present.flatMap((p) => p.hooks?.PostToolUse ?? []);
+  return { hooks: { ...(pre.length > 0 ? { PreToolUse: pre } : {}), ...(post.length > 0 ? { PostToolUse: post } : {}) } };
 }
 
 function writeSettingsFile(settings: object): { path: string; cleanup: () => void } {

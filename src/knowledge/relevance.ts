@@ -41,6 +41,10 @@ export interface FindRelevantNotesInput {
   maxSnippets?: number;
   /** Their texts together at most this many bytes. */
   maxSnippetBytes?: number;
+  /** An entry must score at least this (default `ENTRY_MIN_SCORE`): mid-turn pushes ask for more. */
+  minSnippetScore?: number;
+  /** Notes counted as fully on topic whatever the words say (the knowledge bound to the skill being used). */
+  boostNotes?: ReadonlySet<string>;
 }
 
 const DEFAULT_LIMIT = 8;
@@ -75,10 +79,12 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
   if (maxSnippets > 0) {
     const top = ranked[0]?.score ?? 0;
     const share = new Map(ranked.map((hit) => [hit.note.name, top > 0 ? hit.score / top : 0]));
+    const boost = input.boostNotes;
     const hits = rankEntries(
       docs.flatMap((doc) => doc.entries),
       query,
-      (name) => share.get(name) ?? 0,
+      (name) => (boost?.has(name) ? 1 : (share.get(name) ?? 0)),
+      input.minSnippetScore,
     );
     snippets = pickSnippets(hits, {
       max: maxSnippets,

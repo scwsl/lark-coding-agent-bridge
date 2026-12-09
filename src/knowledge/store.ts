@@ -6,6 +6,7 @@ import { log } from '../core/logger';
 import { writeFileAtomic } from '../platform/atomic-write';
 import { DigestManifestReader, type DigestView } from './digest';
 import { KnowledgePushLedger } from './push-ledger';
+import type { PushLog, PushLogRecord } from './push-log';
 
 /**
  * Bridge-managed knowledge for one profile: what the bot should remember, and
@@ -51,6 +52,13 @@ export interface NoteFile {
   createdAt?: number;
 }
 
+/** A turn the knowledge search may answer mid-turn for (see `KnowledgeSocketServer.registerTurn`). */
+export interface KnowledgeTurnInfo {
+  ownerPrivate: boolean;
+  conversation?: string;
+  messageIds: readonly string[];
+}
+
 /** Counts of how often notes were shown to the agent (`NoteExposure`). */
 export interface NoteExposureTracker {
   shown(): (name: string) => number;
@@ -64,6 +72,24 @@ export class KnowledgeStore {
   readonly dir: string;
   /** Entries already pushed word for word into each conversation (`findRelevantNotes`, the tool hook). */
   readonly pushes = new KnowledgePushLedger();
+  private pushLog: PushLog | undefined;
+  private turnRegistry: { registerTurn(scope: string, turn: KnowledgeTurnInfo): void } | undefined;
+
+  /** Where pushes are logged (`kb-push.jsonl`), and who answers the turn's mid-turn searches (`KnowledgeSocketServer`). */
+  setPushTracking(pushLog: PushLog | undefined, turnRegistry?: { registerTurn(scope: string, turn: KnowledgeTurnInfo): void }): void {
+    this.pushLog = pushLog;
+    this.turnRegistry = turnRegistry;
+  }
+
+  /** Log one push (see {@link setPushTracking}); nothing when no log is set. */
+  logPush(record: Omit<PushLogRecord, 'at'>): void {
+    this.pushLog?.append(record);
+  }
+
+  /** A turn's prompt is built: its mid-turn searches may now be answered. */
+  registerTurn(scope: string, turn: KnowledgeTurnInfo): void {
+    this.turnRegistry?.registerTurn(scope, turn);
+  }
   private readonly skillSources: SkillSource[] = [];
   private noteRanker: (() => (name: string) => number) | undefined;
   private noteFirstSeen: (() => (name: string) => number | undefined) | undefined;
@@ -73,6 +99,40 @@ export class KnowledgeStore {
   constructor(dir: string = paths.knowledgeDir) {
     this.dir = dir;
   }
+
+  /**
+   * The layer sub-topics bound to a skill (`notes/global/_skill-bindings.json`,
+   * `{"skills": {"<skill>": ["global/<topic>--<sub>", …]}}`, kept by 课堂精练):
+   * opening the skill pushes their entries. Matched by full name or by the
+   * part after `:`. Empty when there is no such file.
+   */
+  async skillBindings(skill: string): Promise<ReadonlySet<string>> {
+    const path = join(this.dir, 'notes', 'global', '_skill-bindings.json');
+    try {
+      const info = await stat(path);
+      if (!this.bindings || this.bindings.mtimeMs !== info.mtimeMs || this.bindings.size !== info.size) {
+        const raw = JSON.parse(await readFile(path, 'utf8')) as { skills?: Record<string, unknown> };
+        const map = new Map<string, string[]>();
+        for (const [name, notes] of Object.entries(raw.skills ?? {})) {
+          if (Array.isArray(notes)) map.set(name, notes.filter((note): note is string => typeof note === 'string'));
+        }
+        this.bindings = { mtimeMs: info.mtimeMs, size: info.size, map };
+      }
+    } catch {
+      return new Set();
+    }
+    // `antelope:tcpdump`, its directory `antelope-tcpdump`, and the short name `tcpdump` are one skill.
+    const norm = (name: string) => name.toLowerCase().replace(/:/g, '-');
+    const wanted = norm(skill);
+    const out = new Set<string>();
+    for (const [name, notes] of this.bindings.map) {
+      const key = norm(name);
+      if (key === wanted || key.endsWith(`-${wanted}`) || wanted.endsWith(`-${key}`)) notes.forEach((note) => out.add(note));
+    }
+    return out;
+  }
+
+  private bindings: { mtimeMs: number; size: number; map: Map<string, string[]> } | undefined;
 
   /** The 全局知识整合层 manifest as of now (see `./digest`). */
   digestView(): Promise<DigestView> {
