@@ -68,6 +68,13 @@ describe('planAtNotice', () => {
     expect(planAtNotice({ terminal: 'done', answerText: '没有标记' })).toBeUndefined();
   });
 
+  it('sends nothing when no answer is shown above it: [[NO_REPLY]] or markers only, in either order', () => {
+    expect(planAtNotice({ terminal: 'done', answerText: '[[NO_REPLY]]\n[[AT: ou_a]]' })).toBeUndefined();
+    expect(planAtNotice({ terminal: 'done', answerText: '[[AT: ou_a | 看一下]]\n[[NO_REPLY]]' })).toBeUndefined();
+    expect(planAtNotice({ terminal: 'done', answerText: '[[NO_REPLY]]\n[[AT: ou_a]]\n[[BRIEF: 无事]]' })).toBeUndefined();
+    expect(planAtNotice({ terminal: 'done', answerText: '[[AT: ou_a]]' })).toBeUndefined();
+  });
+
   it('rides on the owner notice in owner-notify chats', () => {
     const notice = planOwnerNotice({
       ownerId: 'ou_owner',

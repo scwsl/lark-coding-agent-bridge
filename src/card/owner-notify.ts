@@ -1,7 +1,7 @@
 import type { MentionInfo } from '@larksuite/channel';
 import type { Terminal } from './run-state';
 import { briefOf, clipBrief as clip, stripBriefMarker } from '../session/brief-marker';
-import { atTargetsOf } from '../session/at-marker';
+import { atTargetsOf, stripAtMarker } from '../session/at-marker';
 import type { LongRunRequester } from '../bot/long-run-notice';
 
 export { briefOf, stripBriefMarker };
@@ -108,7 +108,9 @@ export interface AtNoticeInput {
 export function planAtNotice(input: AtNoticeInput): OwnerNotice | undefined {
   if (input.terminal !== 'done') return undefined;
   const answer = input.answerText?.trim();
-  if (!answer || answer === '[[NO_REPLY]]') return undefined;
+  // The notice points at the answer above: none is shown when, markers stripped, it is empty or `[[NO_REPLY]]`.
+  const shown = answer ? stripBriefMarker(stripAtMarker(answer)).replace(/\[\[NEW_SESSION[^\]]*\]\]/g, '').trim() : '';
+  if (!answer || !shown || shown === '[[NO_REPLY]]') return undefined;
   const mentions = uniqueMentions(atMentionTargets(answer, input.excludeAt));
   if (mentions.length === 0) return undefined;
   return { text: atTargetsOf(answer)?.note ?? AT_NOTICE_DEFAULT, mentions };

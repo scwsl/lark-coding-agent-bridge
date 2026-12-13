@@ -26,6 +26,7 @@ const NOTES: Record<string, string> = {
   'global/alphaq--lookup':
     '# AlphaQ · 设备查询\n\n关键词：device_site_lookup、6134、设备不存在\n\n## 规则与机制\n\n- [bab090] 判断 SN 有没有在新平台注册，不能用 device_site_lookup：子租户设备一律返回 code 6134「设备不存在」，会误报未迁移。 ‹2d7a22›\n- [22358a] 改为按区查 EFK 的「Report regen for sysSn」日志，近 3 天出现过就说明已注册。 ‹2d7a22›',
   'global-owner/hosts--prod': '# 主机\n\n## 规则与机制\n\n- [cccccc] 生产主机 6134 设备不存在 device_site_lookup 的主人专属说明。',
+  'oc_9/private-topic': '# 别的会话\n\n## 规则与机制\n\n- [dddddd] 生产主机 6134 设备不存在 device_site_lookup 只属于 oc_9 的会话笔记。',
 };
 
 async function setup() {
@@ -119,6 +120,17 @@ describe('KnowledgeSocketServer', () => {
     const search = await server.answer(JSON.stringify({ op: 'search', query: 'lookup 6134' }));
     expect(search.ok && search.result?.notes?.[0]).toBe('global/alphaq--lookup');
     expect(search.ok && search.result?.snippets?.map((snippet) => snippet.id)).toEqual(['bab090']);
+  });
+
+  it('lets a bare kbq search pick no conversation: neither the owner layer nor another chat by naming it', async () => {
+    const { server } = await setup();
+    const query = '生产主机 6134 设备不存在 device_site_lookup';
+    for (const scope of ['global-owner', 'oc_9']) {
+      const search = await server.answer(JSON.stringify({ op: 'search', scope, query }));
+      const names = search.ok ? [...(search.result?.notes ?? []), ...(search.result?.snippets ?? []).map((s) => s.note)] : [];
+      expect(names.length).toBeGreaterThan(0);
+      expect(names.filter((name) => name.startsWith('global-owner/') || name.startsWith('oc_9/'))).toEqual([]);
+    }
   });
 
   it('serves kbq searches, and the hook script over the real socket', async () => {

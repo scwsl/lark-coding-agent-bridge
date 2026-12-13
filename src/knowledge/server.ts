@@ -31,7 +31,7 @@ const KBQ_MAX_SNIPPETS = 5;
 const KBQ_MAX_BYTES = 4_000;
 /** `kbq` is asked for: the best note's closest entries always show, even for a search of two words. */
 const KBQ_LEAD_SNIPPETS = 2;
-/** A turn not heard of for this long is over. */
+/** A turn registered this long ago is over (its hook calls do not extend it). */
 const TURN_TTL_MS = 3 * 60 * 60 * 1000;
 
 interface HookRequest {
@@ -171,7 +171,9 @@ export class KnowledgeSocketServer {
     const query = typeof msg.query === 'string' ? msg.query.trim() : '';
     if (!query) return { ok: false, reason: 'empty query' };
     const turn = this.turnOf(msg.scope, msg.messageIds);
-    const scope = typeof msg.scope === 'string' && msg.scope ? msg.scope : 'kbq';
+    // The scope is the caller's word: it picks a conversation's own notes only for a turn the bridge registered,
+    // never for a bare search (`global-owner` or another chat's id would read what the guard keeps away).
+    const scope = turn ? (msg.scope as string) : 'kbq';
     const result = await findRelevantNotes({
       store: this.store,
       scopeId: scope,

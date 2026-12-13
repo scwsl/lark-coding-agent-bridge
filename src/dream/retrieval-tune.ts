@@ -2,9 +2,9 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readPushLog, pushTurns, type PushLogRecord, type PushTurn } from '../knowledge/push-log';
 import { computeSkillBindings, knownSkills, layerSubtopics, skillUsage, writeSkillBindings, type WrittenBindings } from '../knowledge/skill-bindings';
-import type { KnowledgeStore } from '../knowledge/store';
+import { sanitizeScopeId, type KnowledgeStore } from '../knowledge/store';
 import { parseSynonyms, SEED_SYNONYMS } from '../knowledge/terms';
-import { parseJson, record } from './global-digest';
+import { ownerOnly, parseJson, record } from './global-digest';
 
 /**
  * 深睡·检索调优: after the layer is rebuilt, what the bridge searches it with
@@ -53,7 +53,8 @@ export interface RetrievalTuneResult {
 export async function tuneRetrieval(host: RetrievalTuneHost, dir: string): Promise<RetrievalTuneResult> {
   const out: RetrievalTuneResult = { files: [], lines: [] };
   const logPath = host.knowledge.pushLogPath;
-  const records = logPath ? await readPushLog(logPath, host.now - LOOKBACK_DAYS * 86_400_000) : [];
+  // Restricted chats' turns (topics included) stay out of everything written to the shared layer.
+  const records = outsideRestricted(logPath ? await readPushLog(logPath, host.now - LOOKBACK_DAYS * 86_400_000) : [], host.restricted);
   const subtopics = await layerSubtopics(dir);
   if (subtopics.length > 0) {
     const synonyms = [...SEED_SYNONYMS, ...parseSynonyms(await readFile(join(dir, ...SYNONYMS_FILE.split('/')), 'utf8').catch(() => ''))];
@@ -116,8 +117,15 @@ function kbqQuery(turn: PushTurn): string | undefined {
   return turn.events.find((event) => event.source === 'kbq' && event.keys.length === 0)?.query;
 }
 
+/** The push log records of chats that are not restricted. */
+export function outsideRestricted(records: readonly PushLogRecord[], restricted: ReadonlySet<string>): PushLogRecord[] {
+  return restricted.size === 0 ? [...records] : records.filter((item) => !isRestricted(item.scope, restricted));
+}
+
+/** `restricted` holds sanitized chat ids; the log keeps the raw scope (`oc_x`, a topic `oc_x:omt_y`). */
 function isRestricted(scope: string, restricted: ReadonlySet<string>): boolean {
-  for (const chat of restricted) if (scope === chat || scope.startsWith(`${chat}_`)) return true;
+  const id = sanitizeScopeId(scope);
+  for (const chat of restricted) if (id === chat || id.startsWith(`${chat}_`)) return true;
   return false;
 }
 
@@ -145,7 +153,10 @@ async function reviewSynonyms(
   const path = join(dir, ...SYNONYMS_FILE.split('/'));
   const fileText = await readFile(path, 'utf8').catch(() => '');
   const fileGroups = parseSynonyms(fileText);
-  if (fileGroups.length >= MAX_FILE_GROUPS) return { added: [] };
+  // A night has several dream runs: the quota is the night's, counted from the blocks its earlier runs wrote.
+  const day = new Date(host.now).toISOString().slice(0, 10);
+  const room = Math.min(MAX_NEW_GROUPS - groupsAddedOn(fileText, day), MAX_FILE_GROUPS - fileGroups.length);
+  if (room <= 0) return { added: [] };
   const existing = [...SEED_SYNONYMS, ...fileGroups];
   const notes = new Map((await layerSubtopics(dir)).map((item) => [item.note.name, item.body]));
   const payload = {
@@ -161,9 +172,8 @@ async function reviewSynonyms(
   if ('error' in reply) return { error: `同义词复核没跑成：${reply.error}` };
   const parsed = parseJson(reply.text);
   if ('error' in parsed) return { error: `同义词复核：${parsed.error}` };
-  const added = checkGroups(record(parsed.value).groups, existing).slice(0, Math.min(MAX_NEW_GROUPS, MAX_FILE_GROUPS - fileGroups.length));
+  const added = checkGroups(record(parsed.value).groups, existing).slice(0, room);
   if (added.length === 0) return { added };
-  const day = new Date(host.now).toISOString().slice(0, 10);
   const header = fileText
     ? ''
     : '# 检索同义词：每行一组，用 / 分隔，# 后是注释。问题里出现组内任一个词，组内其他词也按较低权重参与检索。\n' +
@@ -172,6 +182,21 @@ async function reviewSynonyms(
   if (fileText) await appendFile(path, block, 'utf8');
   else await writeFile(path, block, 'utf8');
   return { added };
+}
+
+/** Groups already in the blocks headed `# <day> 课堂精练` (the same night's earlier runs). */
+export function groupsAddedOn(fileText: string, day: string): number {
+  let inDay = false;
+  let count = 0;
+  for (const raw of fileText.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('#')) {
+      inDay = /^#\s*(\d{4}-\d{2}-\d{2})\s*课堂精练/.exec(line)?.[1] === day;
+      continue;
+    }
+    if (inDay && parseSynonyms(line).length > 0) count++;
+  }
+  return count;
 }
 
 function describeNote(name: string, body: string | undefined): string {
@@ -194,7 +219,7 @@ export function checkGroups(raw: unknown, existing: readonly (readonly string[])
           .filter((word): word is string => typeof word === 'string')
           .map((word) => word.trim().toLowerCase())
           .filter((word) => word.length >= 1 && word.length <= MAX_TERM_CHARS)
-          .filter((word) => !/[/／|｜、,，#\n]/.test(word) && !GENERIC.has(word) && !SN_LIKE.test(word) && !PRIVATE_LIKE.test(word)),
+          .filter((word) => !/[/／|｜、,，#\n]/.test(word) && !GENERIC.has(word) && !SN_LIKE.test(word) && !PRIVATE_LIKE.test(word) && !ownerOnly(word)),
       ),
     ];
     if (words.length < 2 || words.length > 6) continue;

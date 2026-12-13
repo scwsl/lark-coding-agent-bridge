@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkGroups, missedTurns, SYNONYMS_FILE, tuneRetrieval } from '../../../src/dream/retrieval-tune.js';
+import { checkGroups, groupsAddedOn, missedTurns, outsideRestricted, SYNONYMS_FILE, tuneRetrieval } from '../../../src/dream/retrieval-tune.js';
 import { PushLog, type PushLogRecord } from '../../../src/knowledge/push-log.js';
 import { SKILL_BINDINGS_FILE } from '../../../src/knowledge/skill-bindings.js';
 import { KnowledgeStore } from '../../../src/knowledge/store.js';
@@ -40,10 +40,18 @@ describe('missedTurns', () => {
         r('2', 'oc_b', 'read', { notes: ['global/ev--generation'] }),
         r('3', 'oc_vip_omt_1', 'prompt', { query: 'vip 的问题' }),
         r('3', 'oc_vip_omt_1', 'grep', { query: 'x' }),
+        // The push log keeps a topic's raw scope.
+        r('4', 'oc_vip:omt_2', 'prompt', { query: 'vip 话题里的问题' }),
+        r('4', 'oc_vip:omt_2', 'grep', { query: 'y' }),
       ],
       new Set(['oc_vip']),
     );
     expect(misses).toEqual([{ query: '桩是一代还是二代', greps: ['一代桩'], read: ['global/ev--generation'] }]);
+  });
+
+  it('leaves restricted chats and their topics out of the records the skill bindings are rebuilt from', () => {
+    const records = [r('1', 'oc_a', 'skill', { skill: 'antelope:tcpdump' }), r('1', 'oc_vip', 'skill'), r('2', 'oc_vip:omt_2', 'read', { notes: ['global/x--y'] })];
+    expect(outsideRestricted(records, new Set(['oc_vip'])).map((item) => item.scope)).toEqual(['oc_a']);
   });
 });
 
@@ -56,6 +64,8 @@ describe('checkGroups', () => {
           ['桩', 'charger'],
           ['ALB001022060555', 'sn'],
           ['a@b.com', 'mail', 'x'],
+          ['net-debug', '中转', '跳板'],
+          ['口令', '密钥'],
           ['a/b', 'c'],
           ['only'],
           ['1', '2', '3', '4', '5', '6', '7'],
@@ -63,7 +73,7 @@ describe('checkGroups', () => {
         ],
         [['桩', 'charger', '充电桩']],
       ),
-    ).toEqual([['充电桩', 'evc'], ['mail', 'x']]);
+    ).toEqual([['充电桩', 'evc'], ['mail', 'x'], ['中转', '跳板']]);
   });
 });
 
@@ -115,5 +125,20 @@ describe('tuneRetrieval', () => {
     // Nothing new: no files, no review turn without misses.
     const again = await tuneRetrieval({ knowledge: new KnowledgeStore(live), restricted: new Set(), now, run: async () => ({ error: 'not called' }) }, checkout);
     expect(again).toEqual({ files: [], lines: [] });
+    // The quota is the night's, not each dream run's: with 12 groups in today's blocks, no review turn.
+    await appendFile(join(checkout, ...SYNONYMS_FILE.split('/')), `\n# 2026-12-09 课堂精练\n${Array.from({ length: 11 }, (_, i) => `词${i} / 同${i}`).join('\n')}\n`);
+    const calls: string[] = [];
+    const capped = await tuneRetrieval(
+      { knowledge: store, restricted: new Set(), now, run: async (key) => (calls.push(key), { text: '{"groups":[["报文","pcap 文件"]]}' }) },
+      checkout,
+    );
+    expect(calls).toEqual([]);
+    expect(capped.synonyms).toBeUndefined();
+  });
+
+  it('counts the groups of one day\'s blocks only', () => {
+    const text = '# 检索同义词\n# 2026-12-08 课堂精练\na / b\n\n# 2026-12-09 课堂精练\nc / d\ne / f\n# 手工\ng / h\n# 2026-12-09 课堂精练\ni / j\n';
+    expect(groupsAddedOn(text, '2026-12-09')).toBe(3);
+    expect(groupsAddedOn(text, '2026-12-10')).toBe(0);
   });
 });
