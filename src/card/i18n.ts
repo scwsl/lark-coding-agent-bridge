@@ -92,6 +92,8 @@ export interface RunStrings {
   autoResumePrompt(label: string): string;
   interruptReasons: Record<'killed' | 'restart' | 'shutdown', string>;
   interruptedResumePrompt(reason: string, ledger: string): string;
+  /** Resume prompt for an interrupted run that kept no task ledger. */
+  interruptedResumePromptNoLedger(reason: string): string;
   /** Told in the chat right after a run with a ledger died. */
   interruptedWillResume(reason: string, at: string): string;
 }
@@ -144,7 +146,7 @@ const zh: RunStrings = {
   resumedNote: (at) => `▶️ **已于 ${at} 自动继续**，见下方新卡片。`,
   paused: (label, reset) => `⏸ **任务暂停**：Claude ${label}已用完${reset ? `（${reset} 重置）` : ''}。`,
   autoResumeAt: (at) =>
-    `将在 **${at}** 自动继续，届时新开一张卡片接着做；发 \`/stop\` 可以取消自动续跑。`,
+    `将在 **${at}** 按任务台账自动继续，届时新开一张卡片接着做；发 \`/stop\` 可以取消自动续跑。`,
   resumeManually: '额度重置后发「继续」，我会从中断的地方接着做。',
   limitLabels: {
     five_hour: '5 小时额度',
@@ -162,6 +164,9 @@ const zh: RunStrings = {
   interruptedResumePrompt: (reason, ledger) =>
     `[自动续跑] 上一轮任务意外中断（${reason}）。请先读任务台账 ${ledger}，再用 git log 核对实际进度，` +
     '从台账的「下一步」继续；已经完成并提交的部分不要重做。',
+  interruptedResumePromptNoLedger: (reason) =>
+    `[自动续跑] 上一轮任务意外中断（${reason}），会话上下文还在。请先核对实际进度（已发出的消息、已执行的命令、已改的文件和提交），` +
+    '从中断的地方继续完成原任务；已经执行过的写操作、设备指令、发出的消息不要重复。如果原任务其实已经完成，简短说明即可。',
   interruptedWillResume: (reason, at) =>
     `⏯ 任务意外中断（${reason}）。将在 **${at}** 按任务台账自动继续，届时新开一张卡片接着做；发 \`/stop\` 可以取消。`,
 };
@@ -215,7 +220,7 @@ const en: RunStrings = {
   resumedNote: (at) => `▶️ **Resumed automatically at ${at}**, see the new card below.`,
   paused: (label, reset) => `⏸ **Task paused**: the Claude ${label} is used up${reset ? ` (resets ${reset})` : ''}.`,
   autoResumeAt: (at) =>
-    `It will resume automatically at **${at}** in a new card; send \`/stop\` to cancel.`,
+    `It will resume from its task ledger at **${at}** in a new card; send \`/stop\` to cancel.`,
   resumeManually: 'Once the quota resets, say "continue" and I will pick up where I stopped.',
   limitLabels: {
     five_hour: '5-hour quota',
@@ -233,6 +238,10 @@ const en: RunStrings = {
   interruptedResumePrompt: (reason, ledger) =>
     `[auto-resume] The previous run was interrupted (${reason}). Read the task ledger ${ledger}, check the real progress ` +
     'with git log, and continue from its next step; do not redo work that is already done and committed.',
+  interruptedResumePromptNoLedger: (reason) =>
+    `[auto-resume] The previous run was interrupted (${reason}); the conversation context is intact. First check the real progress ` +
+    '(messages sent, commands run, files changed and committed), then continue the original task from where it stopped; do not repeat ' +
+    'writes, device commands or messages already sent. If it is actually done, just say so briefly.',
   interruptedWillResume: (reason, at) =>
     `⏯ The task was interrupted (${reason}). It will resume from its task ledger at **${at}** in a new card; send \`/stop\` to cancel.`,
 };

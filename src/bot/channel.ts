@@ -2614,17 +2614,14 @@ async function submitBatchRun(
     actorId: firstMsg.senderId,
     ...(firstMsg.senderName ? { actorName: firstMsg.senderName } : {}),
     startedAt: Date.now(),
-    // Only the owner's runs are picked up again unasked (task-ledger.ts).
-    ...(ownerRun
-      ? {
-          resumeAs: {
-            senderId: lastMsg.senderId,
-            ...(lastMsg.senderName ? { senderName: lastMsg.senderName } : {}),
-            chatType: resumeChatType(lastMsg, mode),
-            locale: detectLocale(batch.map((m) => m.content)),
-          },
-        }
-      : {}),
+    // Every run is picked up again after a restart / shutdown, on its
+    // starter's behalf (access is re-checked when the resume fires).
+    resumeAs: {
+      senderId: lastMsg.senderId,
+      ...(lastMsg.senderName ? { senderName: lastMsg.senderName } : {}),
+      chatType: resumeChatType(lastMsg, mode),
+      locale: detectLocale(batch.map((m) => m.content)),
+    },
   });
   activePolicyFingerprints.set(scope, flow.policy.policyFingerprint);
   // The agent now holds everything up to this batch; the next run catches up
@@ -3548,7 +3545,7 @@ async function runTakenBatch(
       // keeps a ledger: pick it up again from the ledger, the owner's only.
       const killed = run.runTerminal === 'error' && isKilledExit(run.runError);
       const shutdown = run.runTerminal === 'interrupted' && handle.stopCause === 'shutdown';
-      if (ownerRun && handle.ledger && (killed || shutdown)) {
+      if (shutdown || (ownerRun && handle.ledger && killed)) {
         if (resumeAttempt > MAX_INTERRUPT_RESUMES) {
           log.warn('auto-resume', 'interrupt-gave-up', { scope, attempts: resumeAttempt - 1 });
         } else {
@@ -3565,7 +3562,7 @@ async function runTakenBatch(
             resumeAt,
             locale,
             kind: 'interrupted',
-            ledger: handle.ledger,
+            ...(handle.ledger ? { ledger: handle.ledger } : {}),
             reason,
             attempt: resumeAttempt,
             createdAt: Date.now(),
@@ -3665,15 +3662,15 @@ function resumeChatType(msg: NormalizedMessage, mode: ChatMode): 'p2p' | 'group'
 }
 
 /**
- * A resume for a run record left behind by a shutdown or crash, when it was
- * the owner's and announced a task ledger; otherwise nothing to resume.
+ * A resume for a run record left behind by a shutdown or crash. Every run
+ * qualifies; one with a task ledger resumes from it, the rest from context.
  */
 function interruptedResumeFor(
   rec: RunRecord,
   reason: 'restart' | 'shutdown',
   now: number = Date.now(),
 ): PendingResume | undefined {
-  if (!rec.ledger || !rec.resumeAs) return undefined;
+  if (!rec.resumeAs) return undefined;
   return {
     scope: rec.scope,
     chatId: rec.chatId,
@@ -3685,7 +3682,7 @@ function interruptedResumeFor(
     resumeAt: now + INTERRUPT_RESUME_DELAY_MS,
     ...(rec.resumeAs.locale ? { locale: rec.resumeAs.locale } : {}),
     kind: 'interrupted',
-    ledger: rec.ledger,
+    ...(rec.ledger ? { ledger: rec.ledger } : {}),
     reason,
     attempt: 1,
     createdAt: now,

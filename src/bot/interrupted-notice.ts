@@ -35,7 +35,9 @@ export function interruptedNoticeText(
     `⏹ 这轮任务被中断了（${why}），已经跑了 ${elapsed}。`,
     ...(preview ? [`任务：${preview}`] : []),
     autoResume
-      ? `会话上下文没丢，bridge 恢复后会按任务台账自动继续（${rec.ledger}），不用再发「继续」。`
+      ? rec.ledger
+        ? `会话上下文没丢，bridge 恢复后会按任务台账自动继续（${rec.ledger}），不用再发「继续」。`
+        : '会话上下文没丢，bridge 恢复后会自动接着做，不用再发「继续」。'
       : '会话上下文没丢——回一句「继续」我就接着往下做。',
   ];
   return lines.join('\n');

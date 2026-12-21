@@ -31,9 +31,10 @@ export function autoResumePrompt(limitType: string | undefined, locale?: Locale)
 
 /** The prompt for any pending resume, quota or interruption alike. */
 export function resumePromptFor(resume: PendingResume): string {
-  if (resume.kind === 'interrupted' && resume.ledger) {
+  if (resume.kind === 'interrupted') {
     const t = runStrings(resume.locale);
-    return t.interruptedResumePrompt(t.interruptReasons[resume.reason ?? 'killed'], resume.ledger);
+    const reason = t.interruptReasons[resume.reason ?? 'killed'];
+    return resume.ledger ? t.interruptedResumePrompt(reason, resume.ledger) : t.interruptedResumePromptNoLedger(reason);
   }
   return autoResumePrompt(resume.limitType, resume.locale);
 }
