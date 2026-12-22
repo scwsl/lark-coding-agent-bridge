@@ -3,6 +3,8 @@
 // 在话题里，`lark-cli im +messages-send --chat-id <当前会话>` 会把消息发到会话主界面，
 // 而不是当前话题。命中时拒绝，并给出 `+messages-reply --reply-in-thread` 的替代命令。
 // 读不到 run-context、解析异常等一律放行（只在确定命中时才拦）。
+// 另含 HTML 发送守卫（主人 2026-12-22 定）：不论谁发起、发到哪里，都不把 .html 当文件发，
+// 改用 occam-html-publish 发成在线文档、回复里贴链接。这一条不需要 run-context。
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -143,6 +145,68 @@ export function checkTopicSend(command, ctx, depth = 0) {
   }
 }
 
+const HTML_FILE = /\.html?$/i;
+const FILE_FLAGS = ['--file', '--attachment', '--attachments'];
+
+/** 展开命令里直接赋值的变量（X=a.html、for X in a.html b.csv），返回可能的取值；没有变量就是原值。 */
+function possibleValues(value, command) {
+  const m = /\$\{?([A-Za-z_]\w*)\}?/.exec(value);
+  if (!m) return [value];
+  const found = [];
+  const assign = new RegExp(`(?:^|[\\s;&|(])${m[1]}=("[^"]*"|'[^']*'|[^\\s;&|]+)`, 'g');
+  const loop = new RegExp(`\\bfor\\s+${m[1]}\\s+in\\s+([^;\\n]+)`, 'g');
+  for (const hit of command.matchAll(assign)) found.push(hit[1].replace(/^["']|["']$/g, ''));
+  for (const hit of command.matchAll(loop)) found.push(...hit[1].trim().split(/\s+/).map((v) => v.replace(/^["']|["']$/g, '')));
+  return [value, ...found.map((v) => value.replace(m[0], v))];
+}
+
+/** 判定命令是否把 .html 当文件发到飞书消息里。命中返回 { reason }，否则 null。 */
+export function checkHtmlFileSend(command, depth = 0, whole = command) {
+  try {
+    if (typeof command !== 'string' || !/\.html?/i.test(whole)) return null;
+    for (const tokens of splitSegments(command)) {
+      if (depth < 3 && tokens.some((t) => /(^|\/)(bash|sh|zsh|eval|xargs|env)$/.test(t))) {
+        for (const t of tokens) {
+          if (/\s/.test(t) && t.includes('lark-cli')) {
+            const hit = checkHtmlFileSend(t, depth + 1, whole);
+            if (hit) return hit;
+          }
+        }
+      }
+      const at = tokens.findIndex((t) => /(^|\/)lark-cli$/.test(t));
+      if (at < 0) continue;
+      const args = tokens.slice(at + 1);
+      const im = args.indexOf('im');
+      if (im < 0) continue;
+      const [sub, verb] = args.slice(im + 1);
+      if (!['+messages-send', '+messages-reply'].includes(sub) && !(sub === 'files' && verb === 'create')) continue;
+      for (const flag of FILE_FLAGS) {
+        const value = flagValue(args, flag);
+        const file = value && possibleValues(value, whole).find((v) => HTML_FILE.test(v.trim()));
+        if (!file) continue;
+        return {
+          reason:
+            '不能把 HTML 当文件发（主人 2026-12-22 定，对所有人和定时任务都生效）。先发成在线文档：\n' +
+            `occam-html-publish publish --category <meeting|patrol|triage|dev|report|kb|tmp> --file ${shq(file)} --title "<标题>" --update\n` +
+            '再把输出里的 link 字段（[文件名](url)）贴进回复，要另发消息时用 --markdown。非主人发起的任务也能用这个命令；' +
+            '发布失败就照实说明，不要换个写法再发文件。',
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function deny(reason) {
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+    }),
+  );
+}
+
 function main() {
   let input = '';
   process.stdin.setEncoding('utf8');
@@ -152,20 +216,14 @@ function main() {
   process.stdin.on('end', () => {
     try {
       const event = JSON.parse(input);
+      if (event.tool_name !== 'Bash') return process.exit(0);
+      const command = String(event.tool_input?.command ?? '');
+      const html = checkHtmlFileSend(command);
       const file = process.env.LARK_CHANNEL_RUN_CONTEXT;
-      if (event.tool_name !== 'Bash' || !file) return process.exit(0);
-      const ctx = JSON.parse(readFileSync(file, 'utf8'));
-      const hit = checkTopicSend(String(event.tool_input?.command ?? ''), ctx);
-      if (hit) {
-        process.stdout.write(
-          JSON.stringify({
-            hookSpecificOutput: {
-              hookEventName: 'PreToolUse',
-              permissionDecision: 'deny',
-              permissionDecisionReason: hit.reason,
-            },
-          }),
-        );
+      if (html) deny(html.reason);
+      else if (file) {
+        const hit = checkTopicSend(command, JSON.parse(readFileSync(file, 'utf8')));
+        if (hit) deny(hit.reason);
       }
     } catch {
       /* 放行 */

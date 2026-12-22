@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkTopicSend } from '../../../bin/topic-send-hook.mjs';
+import { checkHtmlFileSend, checkTopicSend } from '../../../bin/topic-send-hook.mjs';
 import { topicSendHookSettings } from '../../../src/agent/claude/adapter';
 
 const ctx = {
@@ -79,6 +79,31 @@ describe('话题发送守卫 checkTopicSend', () => {
   });
 });
 
+describe('HTML 发送守卫 checkHtmlFileSend', () => {
+  it.each([
+    'lark-cli im +messages-reply --as bot --message-id om_a --reply-in-thread --file ./report.html',
+    'lark-cli im +messages-send --chat-id oc_x --file="./API-773 方案.html"',
+    'cd out && /opt/homebrew/bin/lark-cli im +messages-send --user-id ou_x --file a.HTM',
+    `bash -c 'lark-cli im +messages-reply --message-id om_a --file r.html'`,
+    'F=日报.html; lark-cli im +messages-reply --message-id om_a --file "./$F"',
+    'for f in a.xlsx b.html; do lark-cli im +messages-reply --message-id om_a --file "$f"; done',
+    'lark-cli im files create --as bot --file r.html',
+  ])('拦：%s', (cmd) => {
+    expect(checkHtmlFileSend(cmd)?.reason).toContain('occam-html-publish publish');
+  });
+
+  it.each([
+    'occam-html-publish publish --category dev --file r.html --title x --update',
+    'lark-cli im +messages-reply --message-id om_a --file ./data.csv',
+    'lark-cli im +messages-reply --message-id om_a --markdown "[报告.html](https://x/file/y)"',
+    'lark-cli drive +upload --as bot --file r.html --folder-token f',
+    'python3 build.py > r.html; F=a.csv; lark-cli im +messages-reply --message-id om_a --file "$F"',
+    'echo "lark-cli im +messages-send --file r.html"',
+  ])('不拦：%s', (cmd) => {
+    expect(checkHtmlFileSend(cmd)).toBeNull();
+  });
+});
+
 describe('话题发送守卫：钩子进程与 settings', () => {
   const run = (env: Record<string, string>, command: string) =>
     spawnSync(process.execPath, ['bin/topic-send-hook.mjs'], {
@@ -96,6 +121,11 @@ describe('话题发送守卫：钩子进程与 settings', () => {
     expect(JSON.parse(hit.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     expect(run({ LARK_CHANNEL_RUN_CONTEXT: join(dir, 'missing.json') }, cmd).stdout).toBe('');
     expect(run({ LARK_CHANNEL_RUN_CONTEXT: '' }, cmd).stdout).toBe('');
+  });
+
+  it('HTML 发送守卫不依赖 run-context', () => {
+    const out = run({ LARK_CHANNEL_RUN_CONTEXT: '' }, 'lark-cli im +messages-reply --message-id om_a --file r.html');
+    expect(JSON.parse(out.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
   it('settings 只挂在 Bash 上', () => {
