@@ -3,7 +3,8 @@ import { basename, dirname } from 'node:path';
 import { nativeSkillDirsFor } from '../agent/native-skills';
 import type { AgentKind } from '../agent/registry';
 import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope, layerNoteKey, parseLayerName } from './digest';
-import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile, type SkillSummary } from './store';
+import { skillIndex } from './skill-index';
+import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile } from './store';
 import { topicMap } from './topic-map';
 
 export interface KnowledgeContext {
@@ -16,8 +17,13 @@ export interface KnowledgeContext {
   profileMemory?: string[];
   /** Notes recorded for this chat / topic only. */
   chatMemory?: string[];
-  /** Index only — the agent reads a skill's body itself when it needs it. */
-  skills?: SkillRef[];
+  /** Where the shared skill libraries live (see {@link skills}). */
+  skillsDir?: string;
+  /**
+   * Index only — the agent reads a skill's body itself when it needs it:
+   * `<库>/<目录>：<说明>`, its body at `<skillsDir>/<库>/skills/<目录>/SKILL.md`.
+   */
+  skills?: string[];
   /** Where the notes live: note `x/y` is `<notesDir>/x/y.md`. */
   notesDir?: string;
   /**
@@ -48,28 +54,12 @@ export interface BuildKnowledgeContextInput {
   ownerPrivate?: boolean;
 }
 
-export interface SkillRef {
-  name: string;
-  description: string;
-  path: string;
-  /** Shared library the skill comes from; absent for the profile's own. */
-  source?: string;
-}
-
 /**
  * Memory budget. Notes past it are dropped oldest first — the oldest are often
  * the standing rules — so it sits above what the profile actually keeps; the
  * block now rides once per conversation, not on every message.
  */
 const DEFAULT_MAX_CHARS = 10_000;
-const MAX_SKILLS = 80;
-/**
- * The index rides along on every message, and shared libraries can bring dozens
- * of skills with paragraph-long descriptions. One sentence is enough to decide
- * whether to open the body, and the whole index gets its own budget.
- */
-const MAX_DESCRIPTION_CHARS = 240;
-const SKILL_INDEX_MAX_CHARS = 16_000;
 /** 课前学习 writes what it learned from other bots under `notes/external/`; every chat may read it. */
 const EXTERNAL_NOTES_SCOPE = 'external';
 /**
@@ -113,11 +103,11 @@ export async function buildKnowledgeContext(
   const budgeted = applyBudget(profile, chat, input.maxChars ?? DEFAULT_MAX_CHARS);
   const native = input.nativeSkillDirs;
   const ownSkills = native?.size ? skills.filter((skill) => !native.has(basename(dirname(skill.path)))) : skills;
-  const trimmedSkills = budgetSkills(ownSkills.slice(0, MAX_SKILLS).map(toSkillRef));
+  const index = skillIndex(ownSkills);
   if (
     budgeted.profile.length === 0 &&
     budgeted.chat.length === 0 &&
-    trimmedSkills.length === 0 &&
+    index.skills.length === 0 &&
     keptNotes.length === 0 &&
     topics.length === 0
   ) {
@@ -127,10 +117,10 @@ export async function buildKnowledgeContext(
   const body: KnowledgeContext = {
     ...(budgeted.profile.length > 0 ? { profileMemory: budgeted.profile } : {}),
     ...(budgeted.chat.length > 0 ? { chatMemory: budgeted.chat } : {}),
-    ...(trimmedSkills.length > 0 ? { skills: trimmedSkills } : {}),
+    ...(index.skills.length > 0 ? index : {}),
     ...notesIndex(keptNotes, candidates.topics),
     ...(topics.length > 0 ? { topics } : {}),
-    ...(budgeted.truncated || ownSkills.length > trimmedSkills.length || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
+    ...(budgeted.truncated || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
   };
   return { version: knowledgeVersion(body), ...body };
 }
@@ -286,32 +276,6 @@ function notesIndex(
     return { notesDir: dir, ...(notes.length > 0 ? { notes: notes.map((note) => note.name) } : {}) };
   }
   return notes.length > 0 ? { notes: notes.map((note) => note.path) } : {};
-}
-
-function toSkillRef(skill: SkillSummary): SkillRef {
-  const description =
-    skill.description.length > MAX_DESCRIPTION_CHARS
-      ? `${skill.description.slice(0, MAX_DESCRIPTION_CHARS - 1)}…`
-      : skill.description;
-  return {
-    name: skill.name,
-    description,
-    path: skill.path,
-    ...(skill.source ? { source: skill.source } : {}),
-  };
-}
-
-/** Keep skills in order until the index budget runs out (own skills come first). */
-function budgetSkills(skills: SkillRef[]): SkillRef[] {
-  const kept: SkillRef[] = [];
-  let used = 0;
-  for (const skill of skills) {
-    const size = skill.name.length + skill.description.length + skill.path.length + (skill.source?.length ?? 0);
-    if (used + size > SKILL_INDEX_MAX_CHARS) break;
-    kept.push(skill);
-    used += size;
-  }
-  return kept;
 }
 
 /**

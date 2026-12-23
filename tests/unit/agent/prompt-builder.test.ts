@@ -153,14 +153,15 @@ describe('knowledge injection', () => {
       knowledge: {
         profileMemory: ['提交信息不要带 AI 署名'],
         chatMemory: ['这个群里 deploy 指的是 staging'],
-        skills: [{ name: 'deploy', description: '发布步骤', path: '/k/skills/deploy/SKILL.md' }],
+        skillsDir: '/k/libraries',
+        skills: ['team/deploy：发布步骤'],
       },
       userInput: '发一下',
     });
 
     expect(prompt).toContain('<bridge_knowledge>');
     expect(prompt).toContain('profileMemory');
-    expect(prompt).toContain('/k/skills/deploy/SKILL.md');
+    expect(prompt).toContain('team/deploy：发布步骤');
     expect(prompt.indexOf('<bridge_knowledge>')).toBeLessThan(prompt.indexOf('<user_input>'));
   });
 

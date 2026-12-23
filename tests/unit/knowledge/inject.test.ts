@@ -180,7 +180,8 @@ describe('buildKnowledgeContext', () => {
       scopeId: 'oc_1',
       nativeSkillDirs: new Set(['occam-coffee']),
     });
-    expect(ctx?.skills?.map((s) => s.name)).toEqual(['antelope:tcpdump']);
+    expect(ctx?.skills).toHaveLength(1);
+    expect(ctx?.skills?.[0]).toContain('antelope-tcpdump');
   });
 
   it('gives a resumed conversation a stub naming the version and a snapshot file', () => {

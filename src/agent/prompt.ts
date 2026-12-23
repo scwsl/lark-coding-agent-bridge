@@ -101,7 +101,8 @@ export interface BridgePromptAttachment {
 export interface BridgePromptKnowledge {
   profileMemory?: string[];
   chatMemory?: string[];
-  skills?: Array<{ name: string; description: string; path: string; source?: string }>;
+  skillsDir?: string;
+  skills?: string[];
   truncated?: boolean;
 }
 

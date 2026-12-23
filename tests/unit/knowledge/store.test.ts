@@ -177,7 +177,7 @@ describe('prompt injection', () => {
       profileMemory: ['global note'],
     });
     expect(context?.skills).toHaveLength(1);
-    expect(context?.skills?.[0]).toMatchObject({ name: 'deploy', description: '发布步骤' });
+    expect(context?.skills?.[0]).toBe(`${join(store.skillsDir, 'deploy', 'SKILL.md')}：发布步骤`);
     // Bodies stay on disk; only the path is injected.
     expect(JSON.stringify(context)).not.toContain('很长的正文');
   });

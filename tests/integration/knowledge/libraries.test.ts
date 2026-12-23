@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -234,9 +235,10 @@ describe('knowledge store with libraries', () => {
 
     const context = await buildKnowledgeContext({ store, scopeId: 'oc_1' });
     expect(context?.skills).toEqual([
-      { name: 'deploy', description: '自己的发布步骤', path: join(store.skillsDir, 'deploy', 'SKILL.md') },
-      expect.objectContaining({ name: 'triage', source: 'team' }),
+      `${join(store.skillsDir, 'deploy', 'SKILL.md')}：自己的发布步骤`,
+      expect.stringMatching(/^team\/triage：/),
     ]);
+    expect(existsSync(join(context!.skillsDir!, 'team', 'skills', 'triage', 'SKILL.md'))).toBe(true);
   });
 
   it('shortens long descriptions in the injected index', async () => {
@@ -248,7 +250,8 @@ describe('knowledge store with libraries', () => {
     store.addSkillSource(libraries);
 
     const context = await buildKnowledgeContext({ store, scopeId: 'oc_1' });
-    const description = context?.skills?.[0]?.description ?? '';
+    const [head, description = ''] = (context?.skills?.[0] ?? '').split('：');
+    expect(head).toBe('wordy/essay');
     expect(description.length).toBeLessThanOrEqual(240);
     expect(description.endsWith('…')).toBe(true);
   });
