@@ -75,6 +75,8 @@ describe('diaryEntry', () => {
     const deep = { memory: 0, notes: 0, skills: 0, flags: 0, consolidation: { commit: '0123456789abcdef', updated: 1, merged: 0, deleted: 0, dismissed: 2 } };
     expect(diaryEntry(input({ deep }))).toContain('记忆整合：改写 1 条、合并 0 组、删除 0 条、关闭标记 2 条，已直接合入（0123456）');
     expect(diaryWorthWriting(input({ deep }))).toBe(true);
+    const partly = { ...deep, consolidation: { ...deep.consolidation, rejected: 2, reasons: '新内容过长（801 字，上限 800 字）等 2 个' } };
+    expect(diaryEntry(input({ deep: partly }))).toContain('（0123456）；另有 2 个操作没通过校验：新内容过长（801 字，上限 800 字）等 2 个');
   });
 
   it('tells how many conventions were placed', () => {

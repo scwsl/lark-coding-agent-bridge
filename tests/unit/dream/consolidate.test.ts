@@ -10,6 +10,7 @@ import {
   memoryPrBody,
   memoryWorthConsolidating,
   parseMemoryOps,
+  rejectionReasons,
   readMemoryFiles,
   readPendingFlags,
   type MemoryFile,
@@ -103,11 +104,50 @@ describe('parseMemoryOps', () => {
     expect(plan.ops).toHaveLength(3);
     expect(plan.rejected).toEqual(['全局记忆 一次改动超过条目数的四分之一（上限 3 条）', '全局记忆 一次改动超过条目数的四分之一（上限 3 条）']);
 
-    const big: MemoryFile[] = [{ where: 'profile', path: 'MEMORY.md', entries: [{ id: 'aaa111', text: 'x'.repeat(9_800) }, { id: 'bbb222', text: 'y' }] }];
-    const grow = parseMemoryOps(JSON.stringify({ ops: [{ op: 'update', where: 'profile', id: 'bbb222', text: 'y'.repeat(400), flags: [], reason: 'r' }] }), { flags: [], files: big });
+    const big: MemoryFile[] = [{ where: 'oc_1', path: 'chats/oc_1.md', entries: [{ id: 'aaa111', text: 'x'.repeat(9_800) }, { id: 'bbb222', text: 'y' }] }];
+    const grow = parseMemoryOps(JSON.stringify({ ops: [{ op: 'update', where: 'oc_1', id: 'bbb222', text: 'y'.repeat(400), flags: [], reason: 'r' }] }), { flags: [], files: big });
     if ('error' in grow) throw new Error(grow.error);
     expect(grow.ops).toEqual([]);
     expect(grow.rejected[0]).toContain('注入预算');
+
+    // Only what does not fit is held back, and what shrinks the file makes room for the rest.
+    const swap = parseMemoryOps(
+      JSON.stringify({
+        ops: [
+          { op: 'update', where: 'oc_1', id: 'bbb222', text: 'y'.repeat(400), flags: [], reason: 'r' },
+          { op: 'update', where: 'oc_1', id: 'aaa111', text: 'x', flags: [], reason: 'r' },
+        ],
+      }),
+      { flags: [], files: big },
+    );
+    if ('error' in swap) throw new Error(swap.error);
+    expect(swap.ops).toHaveLength(2);
+    expect(swap.rejected).toEqual([]);
+
+    // The global memory is searched where it is not injected: past the old budget it may still be edited.
+    const global: MemoryFile[] = [{ where: 'profile', path: 'MEMORY.md', entries: [{ id: 'aaa111', text: 'x'.repeat(30_000) }, { id: 'bbb222', text: 'y' }] }];
+    const edited = parseMemoryOps(JSON.stringify({ ops: [{ op: 'update', where: 'profile', id: 'bbb222', text: 'y'.repeat(603), flags: [], reason: 'r' }] }), { flags: [], files: global });
+    if ('error' in edited) throw new Error(edited.error);
+    expect(edited.ops).toHaveLength(1);
+  });
+
+  it('tells the model how long a text may be, and says how long a refused one was', async () => {
+    const ctx = await load();
+    expect(buildMemoryPrompt(ctx)).toContain('最多 800 字');
+    const plan = parseMemoryOps(
+      JSON.stringify({
+        ops: [
+          { op: 'update', where: 'profile', id: 'aaa111', text: 'x'.repeat(801), flags: [], reason: 'r' },
+          { op: 'update', where: 'profile', id: 'bbb222', text: 'x'.repeat(900), flags: [], reason: 'r' },
+          { op: 'update', where: 'profile', id: 'ccc333', text: ' ', flags: [], reason: 'r' },
+        ],
+      }),
+      ctx,
+    );
+    if ('error' in plan) throw new Error(plan.error);
+    expect(plan.ops).toEqual([]);
+    expect(plan.rejected).toEqual(['新内容过长（801 字，上限 800 字）', '新内容过长（900 字，上限 800 字）', '新内容为空']);
+    expect(rejectionReasons(plan.rejected)).toBe('新内容过长（801 字，上限 800 字）等 2 个、新内容为空');
   });
 });
 

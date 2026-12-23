@@ -60,6 +60,9 @@ export interface DiaryInput {
       merged: number;
       deleted: number;
       dismissed: number;
+      /** Operations that did not pass the checks, and why (`rejectionReasons`). */
+      rejected?: number;
+      reasons?: string;
       /** Why it did not run (a review still open, nothing pending…). */
       skipped?: string;
       error?: string;
@@ -164,7 +167,7 @@ export function diaryEntry(input: DiaryInput): string {
     else if (c.skipped) deepParts.push(`记忆整合跳过（${c.skipped}）`);
     else {
       deepParts.push(
-        `记忆整合：改写 ${c.updated} 条、合并 ${c.merged} 组、删除 ${c.deleted} 条、关闭标记 ${c.dismissed} 条${c.prUrl ? `，待审 Draft PR ${c.prUrl}` : c.commit ? `，已直接合入（${c.commit.slice(0, 7)}）` : ''}`,
+        `记忆整合：改写 ${c.updated} 条、合并 ${c.merged} 组、删除 ${c.deleted} 条、关闭标记 ${c.dismissed} 条${c.prUrl ? `，待审 Draft PR ${c.prUrl}` : c.commit ? `，已直接合入（${c.commit.slice(0, 7)}）` : ''}${c.rejected ? `；另有 ${c.rejected} 个操作没通过校验：${c.reasons}` : ''}`,
       );
     }
   }

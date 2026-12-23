@@ -12,6 +12,7 @@ import {
   applyMemoryPlan,
   buildMemoryPrompt,
   memoryPlanSummary,
+  rejectionReasons,
   memoryPrBody,
   memoryPrTitle,
   memoryWorthConsolidating,
@@ -287,7 +288,12 @@ async function consolidateMemory(
   const plan = parseMemoryOps(answer.text, { flags, files });
   if ('error' in plan) return { ...none, error: `模型输出不合格：${plan.error}` };
   const summary = memoryPlanSummary(plan);
-  if (plan.ops.length === 0) return { ...summary, skipped: plan.rejected.length > 0 ? `提出的 ${plan.rejected.length} 个操作都没通过校验` : '没有需要改的' };
+  // The reasons are the code's own words (ids and sizes, no memory text): without them a night where nothing got through looks like a night with nothing to do.
+  if (plan.rejected.length > 0) log.warn('dream', 'memory-ops-rejected', { batch: id, kept: plan.ops.length, rejected: plan.rejected });
+  const refused = plan.rejected.length > 0 ? { rejected: plan.rejected.length, reasons: rejectionReasons(plan.rejected) } : {};
+  if (plan.ops.length === 0) {
+    return { ...summary, ...refused, skipped: plan.rejected.length > 0 ? `提出的 ${plan.rejected.length} 个操作都没通过校验：${rejectionReasons(plan.rejected)}` : '没有需要改的' };
+  }
   const changed = await applyMemoryPlan(dir, plan, { flags, files });
   target = {
     ...target,
@@ -302,8 +308,8 @@ async function consolidateMemory(
   const opened = await host.pushAndOpen(id, committed);
   if (ctx.direct) {
     if (opened.phase !== 'published' || !opened.commit) return { ...summary, error: opened.error ?? '没推上去，下一轮重试' };
-    return { ...summary, commit: opened.commit };
+    return { ...summary, ...refused, commit: opened.commit };
   }
   if (!opened.prUrl) return { ...summary, error: opened.error ?? '没开成 PR，下一轮重试' };
-  return { ...summary, prUrl: opened.prUrl };
+  return { ...summary, ...refused, prUrl: opened.prUrl };
 }
