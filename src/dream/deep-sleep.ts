@@ -138,6 +138,7 @@ export async function deepSleep(
         diary.deep.retrieval = {
           ...(tuned.bindings ? { bindings: { skills: tuned.bindings.skills, added: tuned.bindings.added, removed: tuned.bindings.removed } } : {}),
           ...(tuned.synonyms ? { synonyms: tuned.synonyms } : {}),
+          ...(tuned.tiers?.file ? { tiers: { placed: tuned.tiers.placed, resident: tuned.tiers.resident, onDemand: tuned.tiers.onDemand, overflow: tuned.tiers.overflow } } : {}),
           ...(tuned.error ? { error: tuned.error } : {}),
         };
       }
@@ -180,7 +181,7 @@ export async function deepSleep(
   const parts = [
     diary.deep.notesMerge?.notes ? `全局整合 ${diary.deep.notesMerge.notes} 篇笔记进 ${diary.deep.notesMerge.into} 个主题` : undefined,
     diary.deep.archived ? `归档 ${diary.deep.archived} 篇` : undefined,
-    diary.deep.retrieval?.bindings || diary.deep.retrieval?.synonyms ? '检索调优' : undefined,
+    diary.deep.retrieval?.bindings || diary.deep.retrieval?.synonyms || diary.deep.retrieval?.tiers ? '检索调优' : undefined,
     'file' in written ? '梦境日记' : undefined,
   ].filter(Boolean);
   const items = (diary.deep.notesMerge?.into ?? 0) + (diary.deep.archived ?? 0);

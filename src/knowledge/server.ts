@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:net';
 import { log } from '../core/logger';
 import { hookQuery, knowledgeUse } from './hook-query';
 import type { PushLog } from './push-log';
-import { findRelevantNotes, type RelevantNotes } from './relevance';
+import { findRelevantNotes, pushedKeys, type RelevantNotes } from './relevance';
 import type { KnowledgeStore, KnowledgeTurnInfo } from './store';
 
 /**
@@ -31,6 +31,8 @@ const KBQ_MAX_SNIPPETS = 5;
 const KBQ_MAX_BYTES = 4_000;
 /** `kbq` is asked for: the best note's closest entries always show, even for a search of two words. */
 const KBQ_LEAD_SNIPPETS = 2;
+/** Conventions and lessons `kbq` lists, and their bar: two or three words score far less than a message. */
+const KBQ_RULES = { maxConventions: 5, maxLessons: 3, minScore: 8, minTerms: 2 };
 /** A turn registered this long ago is over (its hook calls do not extend it). */
 const TURN_TTL_MS = 3 * 60 * 60 * 1000;
 
@@ -156,6 +158,8 @@ export class KnowledgeSocketServer {
       maxSnippets: HOOK_MAX_SNIPPETS,
       maxSnippetBytes: HOOK_MAX_BYTES,
       minSnippetScore: HOOK_MIN_SCORE,
+      // Conventions and lessons come with the message; a tool call only adds knowledge.
+      rules: false,
     });
     const snippets = result?.snippets ?? [];
     if (snippets.length === 0) return { ok: true };
@@ -182,12 +186,14 @@ export class KnowledgeSocketServer {
       maxSnippets: KBQ_MAX_SNIPPETS,
       maxSnippetBytes: KBQ_MAX_BYTES,
       leadNoteSnippets: KBQ_LEAD_SNIPPETS,
+      rules: KBQ_RULES,
     });
-    if (turn && result?.snippets?.length) {
+    const keys = pushedKeys(result);
+    if (turn && keys.length > 0) {
       const session = typeof msg.session === 'string' && msg.session ? msg.session : turn.conversation;
-      this.store.pushes.record(scope, session, result.snippets.map((snippet) => snippet.key));
+      this.store.pushes.record(scope, session, keys);
     }
-    this.pushLog?.append({ scope, source: 'kbq', keys: result?.snippets?.map((snippet) => snippet.key) ?? [], notes: result?.notes ?? [], query });
+    this.pushLog?.append({ scope, source: 'kbq', keys, notes: result?.notes ?? [], query });
     return { ok: true, ...(result ? { result } : {}) };
   }
 

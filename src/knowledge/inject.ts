@@ -3,6 +3,7 @@ import { basename, dirname } from 'node:path';
 import { nativeSkillDirsFor } from '../agent/native-skills';
 import type { AgentKind } from '../agent/registry';
 import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope, layerNoteKey, parseLayerName } from './digest';
+import { readMemoryTiers, splitMemories } from './memory-tiers';
 import { skillIndex } from './skill-index';
 import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile } from './store';
 import { topicMap } from './topic-map';
@@ -13,7 +14,7 @@ export interface KnowledgeContext {
    * block of this version gets a short stub instead (see {@link knowledgeStub}).
    */
   version?: string;
-  /** Notes that apply to every chat in this profile. */
+  /** The resident conventions of this profile (`./memory-tiers`); the others are searched with every message. */
   profileMemory?: string[];
   /** Notes recorded for this chat / topic only. */
   chatMemory?: string[];
@@ -40,7 +41,7 @@ export interface KnowledgeContext {
 export interface BuildKnowledgeContextInput {
   store: KnowledgeStore;
   scopeId: string;
-  /** Character budget for the memory notes. Skills are just an index. */
+  /** Character budget for this chat's own notes; the resident conventions have one of their own. */
   maxChars?: number;
   /**
    * Skill directory names the agent CLI already lists on its own (Claude
@@ -54,11 +55,7 @@ export interface BuildKnowledgeContextInput {
   ownerPrivate?: boolean;
 }
 
-/**
- * Memory budget. Notes past it are dropped oldest first — the oldest are often
- * the standing rules — so it sits above what the profile actually keeps; the
- * block now rides once per conversation, not on every message.
- */
+/** Budget of a chat's own memory; past it the oldest are dropped. */
 const DEFAULT_MAX_CHARS = 10_000;
 /** 课前学习 writes what it learned from other bots under `notes/external/`; every chat may read it. */
 const EXTERNAL_NOTES_SCOPE = 'external';
@@ -84,8 +81,9 @@ export async function buildKnowledgeContext(
   // A topic (`oc_xxx:omt_yyy`) also sees its group's memory (`oc_xxx`), so a
   // topic group can keep one shared memory instead of one per topic.
   const groupId = input.scopeId.includes(':') ? input.scopeId.split(':')[0] : undefined;
-  const [profile, group, topic, skills, candidates] = await Promise.all([
+  const [profile, tiers, group, topic, skills, candidates] = await Promise.all([
     input.store.listMemories({ kind: 'profile' }),
+    readMemoryTiers(input.store.dir),
     groupId ? input.store.listMemories({ kind: 'chat', scopeId: groupId }) : Promise.resolve([]),
     input.store.listMemories({ kind: 'chat', scopeId: input.scopeId }),
     input.store.listSkills(),
@@ -100,13 +98,14 @@ export async function buildKnowledgeContext(
   const topics = await topicMap(candidates.topics).catch(() => []);
   const chat = [...group, ...topic];
 
-  const budgeted = applyBudget(profile, chat, input.maxChars ?? DEFAULT_MAX_CHARS);
+  const { resident } = splitMemories(profile, tiers);
+  const keptChat = newestWithin(chat, input.maxChars ?? DEFAULT_MAX_CHARS);
   const native = input.nativeSkillDirs;
   const ownSkills = native?.size ? skills.filter((skill) => !native.has(basename(dirname(skill.path)))) : skills;
   const index = skillIndex(ownSkills);
   if (
-    budgeted.profile.length === 0 &&
-    budgeted.chat.length === 0 &&
+    resident.length === 0 &&
+    keptChat.length === 0 &&
     index.skills.length === 0 &&
     keptNotes.length === 0 &&
     topics.length === 0
@@ -115,12 +114,12 @@ export async function buildKnowledgeContext(
   }
 
   const body: KnowledgeContext = {
-    ...(budgeted.profile.length > 0 ? { profileMemory: budgeted.profile } : {}),
-    ...(budgeted.chat.length > 0 ? { chatMemory: budgeted.chat } : {}),
+    ...(resident.length > 0 ? { profileMemory: resident.map((entry) => entry.text) } : {}),
+    ...(keptChat.length > 0 ? { chatMemory: keptChat.map((entry) => entry.text) } : {}),
     ...(index.skills.length > 0 ? index : {}),
     ...notesIndex(keptNotes, candidates.topics),
     ...(topics.length > 0 ? { topics } : {}),
-    ...(budgeted.truncated || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
+    ...(keptChat.length < chat.length || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
   };
   return { version: knowledgeVersion(body), ...body };
 }
@@ -278,36 +277,10 @@ function notesIndex(
   return notes.length > 0 ? { notes: notes.map((note) => note.path) } : {};
 }
 
-/**
- * Keep the newest notes when the budget is tight, and give chat notes priority
- * over profile ones: the local context is what the current message is about.
- */
-function applyBudget(
-  profile: MemoryEntry[],
-  chat: MemoryEntry[],
-  maxChars: number,
-): { profile: string[]; chat: string[]; truncated: boolean } {
-  const keptChat: string[] = [];
-  const keptProfile: string[] = [];
+/** The newest entries that fit, in their own order. */
+function newestWithin(entries: readonly MemoryEntry[], maxChars: number): MemoryEntry[] {
   let used = 0;
-  let truncated = false;
-
-  for (const entry of [...chat].reverse()) {
-    if (used + entry.text.length > maxChars) {
-      truncated = true;
-      break;
-    }
-    keptChat.unshift(entry.text);
-    used += entry.text.length;
-  }
-  for (const entry of [...profile].reverse()) {
-    if (used + entry.text.length > maxChars) {
-      truncated = true;
-      break;
-    }
-    keptProfile.unshift(entry.text);
-    used += entry.text.length;
-  }
-
-  return { profile: keptProfile, chat: keptChat, truncated };
+  let from = entries.length;
+  while (from > 0 && used + entries[from - 1]!.text.length <= maxChars) used += entries[--from]!.text.length;
+  return entries.slice(from);
 }

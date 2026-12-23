@@ -136,6 +136,8 @@ export interface PickSnippetsOptions {
   maxBytes?: number;
   /** Entries already pushed in this conversation (`<note>#<id>`): not again. */
   exclude?: ReadonlySet<string>;
+  /** At most this many entries of one note (default 2). */
+  maxPerNote?: number;
 }
 
 export const DEFAULT_MAX_SNIPPETS = 3;
@@ -152,6 +154,7 @@ export function pickSnippets(
   options: PickSnippetsOptions = {},
 ): Snippet[] {
   const max = options.max ?? DEFAULT_MAX_SNIPPETS;
+  const maxPerNote = options.maxPerNote ?? MAX_PER_NOTE;
   let budget = options.maxBytes ?? DEFAULT_MAX_SNIPPET_BYTES;
   const perNote = new Map<string, number>();
   const seen = new Set<string>();
@@ -160,7 +163,7 @@ export function pickSnippets(
     if (out.length >= max) break;
     const key = `${entry.note.name}#${entry.id}`;
     if (seen.has(key) || options.exclude?.has(key)) continue;
-    if ((perNote.get(entry.note.name) ?? 0) >= MAX_PER_NOTE) continue;
+    if ((perNote.get(entry.note.name) ?? 0) >= maxPerNote) continue;
     const text = clipBytes(entry.text, MAX_ONE_SNIPPET_BYTES);
     const bytes = Buffer.byteLength(text);
     if (bytes > budget) continue;

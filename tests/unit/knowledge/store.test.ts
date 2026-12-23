@@ -194,7 +194,7 @@ describe('prompt injection', () => {
     expect(group?.chatMemory).toEqual(['group note']);
   });
 
-  it('keeps the newest notes and prefers chat scope when the budget is tight', async () => {
+  it('keeps the newest chat notes when the budget is tight, and the conventions in a budget of their own', async () => {
     for (let i = 0; i < 10; i++) {
       await store.addMemory({ kind: 'profile' }, `global-${i}`.padEnd(20, 'x'));
       await store.addMemory({ kind: 'chat', scopeId: 'oc_1' }, `chat-${i}`.padEnd(20, 'x'));
@@ -204,7 +204,7 @@ describe('prompt injection', () => {
     expect(context?.truncated).toBe(true);
     expect(context?.chatMemory).toHaveLength(5);
     expect(context?.chatMemory?.at(-1)).toContain('chat-9');
-    expect(context?.profileMemory ?? []).toHaveLength(0);
+    expect(context?.profileMemory).toHaveLength(10);
   });
 });
 

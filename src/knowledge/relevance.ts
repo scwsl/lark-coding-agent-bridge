@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { noteCandidates } from './inject';
+import { findRules, type FindRulesOptions, type RelevantRule } from './memory-search';
 import { DEFAULT_MAX_SNIPPETS, parseEntries, pickSnippets, rankEntries, type NoteEntry, type Snippet } from './snippets';
 import type { KnowledgeStore, NoteFile } from './store';
 import type { QueryPart } from './query';
@@ -23,6 +24,8 @@ export interface RelevantNotes {
   notes: string[];
   /** The best single entries, word for word (at most a few, only those above the bar). */
   snippets?: Snippet[];
+  /** Conventions and lessons of the profile that bear on the message and are not injected with every conversation. */
+  rules?: RelevantRule[];
 }
 
 export interface FindRelevantNotesInput {
@@ -51,6 +54,8 @@ export interface FindRelevantNotesInput {
    * of two or three words cannot reach it even when the note it names ranks first.
    */
   leadNoteSnippets?: number;
+  /** How many conventions and lessons of the profile, and their bar; `false`: none. */
+  rules?: Omit<FindRulesOptions, 'exclude'> | false;
 }
 
 const DEFAULT_LIMIT = 8;
@@ -76,6 +81,17 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
     }
   }
   if (query.size === 0) return undefined;
+  const [found, rules] = await Promise.all([
+    findNotes(input, query),
+    input.rules === false
+      ? []
+      : findRules(input.store, input.query.slice(0, MAX_QUERY_CHARS), query, { ...input.rules, ...(input.exclude ? { exclude: input.exclude } : {}) }).catch(() => []),
+  ]);
+  if (rules.length === 0) return found;
+  return { ...(found ?? { notes: [] }), rules };
+}
+
+async function findNotes(input: FindRelevantNotesInput, query: QueryWeights): Promise<RelevantNotes | undefined> {
   const candidates = await noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate });
   const notes = [...candidates.own, ...candidates.global, ...candidates.external];
   if (notes.length === 0) return undefined;
@@ -114,6 +130,11 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
       ? { snippets: dir ? snippets : snippets.map((snippet) => ({ ...snippet, note: noteOf(docs, snippet.note)?.path ?? snippet.note })) }
       : {}),
   };
+}
+
+/** What a search hands over word for word, as the ledger and the push log know it: `memory#<id>`, then `<note>#<id>`. */
+export function pushedKeys(result: RelevantNotes | undefined): string[] {
+  return [...(result?.rules ?? []), ...(result?.snippets ?? [])].map((item) => item.key);
 }
 
 /**

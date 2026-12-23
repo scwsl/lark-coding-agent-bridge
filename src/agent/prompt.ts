@@ -111,16 +111,20 @@ export interface PromptRelevantNotes {
   notesDir?: string;
   notes: string[];
   snippets?: ReadonlyArray<{ note: string; id: string; text: string }>;
+  rules?: ReadonlyArray<{ id: string; kind: string; text: string }>;
 }
 
 /**
- * The `<relevant_notes>` section, or nothing when nothing matched. The entries
- * come first: they are the answer when there is one; the names are where to read on.
+ * The `<relevant_notes>` section, or nothing when nothing matched. Rules come
+ * first (they bind), then the entries: they are the answer when there is one;
+ * the names are where to read on.
  */
 export function relevantNotesSection(relevant: PromptRelevantNotes): string | undefined {
   const snippets = (relevant.snippets ?? []).map(({ note, id, text }) => ({ note, id, text }));
-  if (relevant.notes.length === 0 && snippets.length === 0) return undefined;
+  const rules = (relevant.rules ?? []).map(({ id, kind, text }) => ({ id, kind, text }));
+  if (relevant.notes.length === 0 && snippets.length === 0 && rules.length === 0) return undefined;
   return promptSection('relevant_notes', {
+    ...(rules.length > 0 ? { rules } : {}),
     ...(snippets.length > 0 ? { snippets } : {}),
     ...(relevant.notesDir ? { notesDir: relevant.notesDir } : {}),
     notes: relevant.notes,

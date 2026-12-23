@@ -77,6 +77,12 @@ describe('diaryEntry', () => {
     expect(diaryWorthWriting(input({ deep }))).toBe(true);
   });
 
+  it('tells how many conventions were placed', () => {
+    const deep = { memory: 0, notes: 0, skills: 0, flags: 0, retrieval: { tiers: { placed: 3, resident: 60, onDemand: 165, overflow: 0 } } };
+    expect(diaryEntry(input({ deep }))).toContain('约定分档 3 条（现在常驻 60、按需 165）');
+    expect(diaryWorthWriting(input({ deep }))).toBe(true);
+  });
+
   it('says what waits in a PR and what did not get through', () => {
     const entry = diaryEntry(input({ deep: { memory: 0, notes: 1, skills: 1, flags: 0, viaPr: true, problems: ['知识库：推送失败'] } }));
     expect(entry).toContain('写进待审 Draft PR：笔记 1 条、技能 1 个');

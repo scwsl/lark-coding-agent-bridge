@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { LESSON_PREFIX } from '../knowledge/memory-tiers';
 import { parseSkillHeader, skillFrontmatterValue, type MemoryEntry, type SkillSummary } from '../knowledge/store';
 import { excludedTerm } from './exclude';
 import type { DreamSourceRef } from './prompt';
@@ -44,7 +45,7 @@ export interface MemoryAddition {
 export type DreamEvidence = 'admin' | 'verified' | 'inferred';
 
 /** Every 错题本 entry starts with this, so the memory reads as a lesson. */
-export const LESSON_PREFIX = '【教训】';
+export { LESSON_PREFIX };
 
 /**
  * Words that would turn a lesson into a loosening: a non-admin conversation

@@ -171,7 +171,7 @@ import { NoteExposure } from '../knowledge/exposure';
 import { PushLog } from '../knowledge/push-log';
 import { retrievalQuery } from '../knowledge/query';
 import { KnowledgeSocketServer } from '../knowledge/server';
-import { findRelevantNotes } from '../knowledge/relevance';
+import { findRelevantNotes, pushedKeys } from '../knowledge/relevance';
 import { writeKnowledgeSnapshot } from '../knowledge/snapshot';
 import { getKnowledgeSyncIntervalMinutes, KnowledgeAutoSync } from '../knowledge/auto-sync';
 import { getSkillSyncIntervalMinutes, SkillLibraries } from '../knowledge/libraries';
@@ -2309,7 +2309,7 @@ async function prepareBatchPrompt(
       })
     : undefined;
   if (knowledge) {
-    const keys = relevantNotes?.snippets?.map((snippet) => snippet.key) ?? [];
+    const keys = pushedKeys(relevantNotes);
     if (keys.length > 0) {
       knowledge.pushes.record(scope, conversation, keys);
       log.info('knowledge', 'snippets', { scope, keys });

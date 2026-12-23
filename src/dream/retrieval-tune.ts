@@ -5,6 +5,7 @@ import { computeSkillBindings, knownSkills, layerSubtopics, skillUsage, writeSki
 import { sanitizeScopeId, type KnowledgeStore } from '../knowledge/store';
 import { parseSynonyms, SEED_SYNONYMS } from '../knowledge/terms';
 import { ownerOnly, parseJson, record } from './global-digest';
+import { tierMemories, type TieringResult } from './memory-tiering';
 
 /**
  * 深睡·检索调优: after the layer is rebuilt, what the bridge searches it with
@@ -14,7 +15,9 @@ import { ownerOnly, parseJson, record } from './global-digest';
  *   each skill says it does and what was read after opening it;
  * - synonyms (`notes/global/_synonyms.txt`): one agent turn over the turns
  *   where nothing pushed matched and the agent went looking itself, asked
- *   for the words that would have bridged the user's wording and the notes'.
+ *   for the words that would have bridged the user's wording and the notes';
+ * - memory tiers (`notes/global/_memory-tiers.json`): the conventions added
+ *   since are placed, resident or found by search (`memory-tiering`).
  */
 
 export const SYNONYMS_FILE = 'notes/global/_synonyms.txt';
@@ -47,6 +50,7 @@ export interface RetrievalTuneResult {
   lines: string[];
   bindings?: WrittenBindings;
   synonyms?: number;
+  tiers?: TieringResult;
   error?: string;
 }
 
@@ -80,6 +84,15 @@ export async function tuneRetrieval(host: RetrievalTuneHost, dir: string): Promi
       out.files.push(SYNONYMS_FILE);
       out.lines.push(`- 检索调优：同义词新增 ${reviewed.added.length} 组（${reviewed.added.slice(0, 3).map((group) => group.join('/')).join('；')}${reviewed.added.length > 3 ? ' 等' : ''}）`);
     }
+  }
+  const tiers = await tierMemories(host, dir);
+  if (tiers) {
+    out.tiers = tiers;
+    if (tiers.file) {
+      out.files.push(tiers.file);
+      out.lines.push(`- 约定分档：放置 ${tiers.placed} 条，现在常驻 ${tiers.resident} 条、按需 ${tiers.onDemand} 条${tiers.overflow > 0 ? `、常驻放不下 ${tiers.overflow} 条` : ''}`);
+    }
+    if (tiers.error) out.error = [out.error, tiers.error].filter(Boolean).join('；');
   }
   return out;
 }

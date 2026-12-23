@@ -11,7 +11,9 @@ const dirs: string[] = [];
 const servers: KnowledgeSocketServer[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  await Promise.all(// A push-log line may still be on its way to the directory.
+    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })),
+  );
 });
 
 const FILLER = Object.fromEntries(
