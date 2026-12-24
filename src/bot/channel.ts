@@ -147,6 +147,7 @@ import {
 import type { SessionStore } from '../session/store';
 import type { WorkspaceStore } from '../workspace/store';
 import { ActiveRuns } from '../runtime/active-runs';
+import { openDocsInBrowser } from '../card/doc-links';
 import { INTERRUPT_RESUME_DELAY_MS, MAX_INTERRUPT_RESUMES, isKilledExit, stripLedgerLines } from './task-ledger';
 import type { RunRecord } from '../runtime/run-registry';
 import {
@@ -2735,7 +2736,7 @@ async function submitBatchRun(
   const filterForPrefs = (raw: RunState): RunState => {
     run.lastRawState = raw;
     // Group members can't open the owner's ledger path: hide the line there.
-    const shown = mode === 'p2p' ? raw : withoutLedgerLines(raw);
+    const shown = mapRunText(mode === 'p2p' ? raw : mapRunText(raw, stripLedgerLines), openDocsInBrowser);
     // English progress notes in a Chinese conversation: hidden, see the helper.
     const state = withAutoResume(stripControlMarkers(withoutOffLocaleProgress(shown, locale)));
     if (getShowToolCalls(controls.cfg)) return state;
@@ -3834,17 +3835,17 @@ function usageLineOf(events: readonly AgentEvent[]): string | undefined {
   });
 }
 
-/** The run's text without `📒 任务台账：…` lines (see {@link stripLedgerLines}). */
-function withoutLedgerLines(state: RunState): RunState {
+/** The run with `fn` applied to everything it says; the same object when nothing changes. */
+function mapRunText(state: RunState, fn: (text: string) => string): RunState {
   let changed = false;
   const blocks = state.blocks.map((b) => {
     if (b.kind !== 'text') return b;
-    const content = stripLedgerLines(b.content);
+    const content = fn(b.content);
     if (content === b.content) return b;
     changed = true;
     return { ...b, content };
   });
-  const finalText = state.finalText !== undefined ? stripLedgerLines(state.finalText) : undefined;
+  const finalText = state.finalText !== undefined ? fn(state.finalText) : undefined;
   if (finalText !== state.finalText) changed = true;
   return changed ? { ...state, blocks, finalText } : state;
 }
