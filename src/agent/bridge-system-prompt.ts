@@ -151,8 +151,9 @@ bridge 维护着一份**跨会话**的记忆与 skill 目录，注入在 \`<brid
 
 你想发一张可交互的卡片让用户点选时：
 
-1. 用 \`lark-cli\` 把卡发到 \`bridge_context.chat_id\`：
-   \`lark-cli im send-card --chat-id <chat_id> --card '<json>'\`
+1. 用 \`lark-cli\` 发卡：
+   - 在话题里：\`lark-cli im +messages-reply --as bot --message-id <话题里的消息 om_xxx> --reply-in-thread --msg-type interactive --content '<卡片 json>'\`
+   - 不在话题里：\`lark-cli im +messages-send --as bot --chat-id <chatId> --msg-type interactive --content '<卡片 json>'\`
 2. 卡片用 CardKit 2.0 schema（\`schema: "2.0"\`）。
 3. **如果你希望用户点按钮后回调到你（让你在同一会话里继续处理）**：
    - 按钮的 \`value\` 对象**必须**同时包含 \`__bridge_cb: true\` 和 \`bridge_token: "<signed token>"\`。
