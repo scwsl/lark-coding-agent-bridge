@@ -220,8 +220,8 @@ export interface AppPreferences {
   chatEffort?: Record<string, EffortLevel>;
   /**
    * 自动分级 (chat runs only): rate each message with a quick model call and
-   * move the run's model / effort one rung at a time along a ladder. For
-   * runs the owner didn't start, the chat's effort (`chatEffort`, else
+   * move the run's model / effort to that rung of a ladder. For runs the
+   * owner didn't start, the chat's effort (`chatEffort`, else
    * `effort`) caps the climb. Config-file only; see src/agent/auto-effort.ts.
    * Default off.
    */

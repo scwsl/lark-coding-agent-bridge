@@ -65,29 +65,32 @@ describe('decideRung', () => {
     expect(decideRung({ ladder, allowed: [0, 2], current: { rung: 0, downVotes: 0 }, target: 3 }).rung).toBe(2);
   });
 
-  it('drops one rung at a time', () => {
+  it('drops straight to the rated rung', () => {
     expect(decideRung({ ladder, allowed: all, current: { rung: 2, downVotes: 0 }, target: 0 })).toEqual({
-      rung: 1,
+      rung: 0,
       downVotes: 0,
       via: 'down',
     });
+    expect(decideRung({ ladder, allowed: all, current: { rung: 3, downVotes: 0 }, target: 1 }).rung).toBe(1);
+    // To the highest allowed rung under the rating, never up past it.
+    expect(decideRung({ ladder, allowed: [0, 2], current: { rung: 2, downVotes: 0 }, target: 1 }).rung).toBe(0);
   });
 
   it('climbs to max but no further on its own', () => {
     expect(decideRung({ ladder, allowed: all, current: { rung: 3, downVotes: 0 }, target: 3 }).via).toBe('stay');
-    expect(decideRung({ ladder, allowed: all, current: { rung: 3, downVotes: 0 }, target: 0 }).rung).toBe(2);
+    expect(decideRung({ ladder, allowed: all, current: { rung: 3, downVotes: 0 }, target: 0 }).rung).toBe(0);
   });
 
   it('leaves a rung with its own model only after two ratings below it in a row', () => {
     const first = decideRung({ ladder, allowed: withFable, current: { rung: 4, downVotes: 0 }, target: 1 });
     expect(first).toEqual({ rung: 4, downVotes: 1, via: 'held' });
     const second = decideRung({ ladder, allowed: withFable, current: { rung: 4, downVotes: first.downVotes }, target: 1 });
-    expect(second).toEqual({ rung: 3, downVotes: 0, via: 'down' });
+    expect(second).toEqual({ rung: 1, downVotes: 0, via: 'down' });
   });
 
   it('leaves Fable at once when the run no longer allows it (no /fable on this message)', () => {
     expect(decideRung({ ladder, allowed: all, current: { rung: 4, downVotes: 0 }, target: 1 })).toEqual({
-      rung: 2,
+      rung: 1,
       downVotes: 0,
       via: 'down',
     });

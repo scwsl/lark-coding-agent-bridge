@@ -11,8 +11,8 @@ import { EFFORT_LEVELS, type AutoEffortPreference, type EffortLevel } from '../c
 /**
  * 自动分级: before each chat run, a quick model call rates how hard the
  * message is, and the run's model / effort move on a ladder (opus·medium →
- * opus·high → opus·xhigh → opus·max by default): up straight to the rated
- * rung, down one rung at a time.
+ * opus·high → opus·xhigh → opus·max by default): straight to the rated rung,
+ * up or down.
  * Fable sits above it as a manual rung: only a `/fable` prefix reaches it, the
  * rating and climbing never do. Rules come first and skip the call:
  *  - a `/<rung>` prefix (`/high`, `/max`, `/fable`, …) pins that rung;
@@ -184,13 +184,15 @@ export function decideRung(input: {
     const next = allowed[seat(allowed, target)]!;
     return next > cur ? { rung: next, downVotes: 0, via: 'up' } : { rung: cur, downVotes: 0, via: 'stay' };
   }
-  const below = allowed[pos - 1];
-  if (below === undefined) return { rung: cur, downVotes: 0, via: 'stay' };
-  if (ladder[below]?.model !== ladder[cur]?.model) {
+  // Drop straight to the rated rung (or the highest allowed under it): on the
+  // same model a change of effort keeps the prompt cache.
+  const lower = allowed[seat(allowed, target)]!;
+  if (lower >= cur) return { rung: cur, downVotes: 0, via: 'stay' };
+  if (ladder[lower]?.model !== ladder[cur]?.model) {
     const votes = input.current.downVotes + 1;
     if (votes < MODEL_EXIT_VOTES) return { rung: cur, downVotes: votes, via: 'held' };
   }
-  return { rung: below, downVotes: 0, via: 'down' };
+  return { rung: lower, downVotes: 0, via: 'down' };
 }
 
 /** Images and files a rich-text message carries ahead of its text (`![image](img_…)`). */
