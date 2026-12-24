@@ -65,14 +65,16 @@ export interface StartAutoEffortInput {
 }
 
 /**
- * How long a run waits for the rating before it starts. The rating takes
- * about 4 s (median; up to 30 s), which was most of the delay before a
- * reply started. A follow-up in a conversation that already has a rung
- * starts on it right away and the rating, when it lands, sets the rung for
- * the next message; a new conversation has nothing to go on, so it waits,
- * up to a cap.
+ * How long a run waits for the rating before it starts. A run cannot change
+ * its effort once it is going, so a follow-up that didn't wait ran on the
+ * previous message's rung: 34 % of them were on the wrong one (2026-12, 1,297
+ * follow-ups). `followUp` counts from when the rating started — the run is
+ * prepared meanwhile, so the wait adds about 2.7 s (median) and 94 % of the
+ * ratings make it. `fresh` counts from when the run is ready: a new
+ * conversation has no rung to fall back on. A rating that lands later sets
+ * the rung the next message starts from.
  */
-export const RATING_WAIT_MS = { followUp: 0, fresh: 6_000 } as const;
+export const RATING_WAIT_MS = { followUp: 5_000, fresh: 6_000 } as const;
 
 /** `p` if it settles within `ms`; with `ms` 0 an already-settled `p` still counts. */
 function within<T>(p: Promise<T>, ms: number): Promise<{ done: true; value: T } | { done: false }> {
@@ -141,7 +143,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
     return out;
   };
 
-  // The run started without the rating: when it lands, it sets the rung the
+  // The run started without the rating (the wait ran out): when it lands, it sets the rung the
   // conversation's next message starts from (the run keeps its own).
   const applyLateRating = (allowed: number[], started: RungDecision, sizeOf: (rated: ClassifierAnswer) => SizeHint): Promise<SizeHint | undefined> => {
     return rating.then((rated) => {
@@ -189,13 +191,18 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         if (liveProcess && current) {
           // The message goes to the process this scope still runs: it keeps its model and effort.
           decision = { rung: current.rung, downVotes: current.downVotes, via: 'stay' };
+          const ran = ladder[current.rung]?.label;
+          void rating.then((rated) => {
+            if (rated) log.info('auto-effort', 'rating-unused', { scope, ran, rated: ladder[rated.rung]?.label });
+          });
         } else if (forced === undefined && short) {
           // A follow-up keeps the rung; a short opener starts at the bottom.
           decision = current
             ? decideRung({ ladder, allowed, current, target: current.rung })
             : decideRung({ ladder, allowed });
         } else {
-          const waitMs = forced !== undefined ? 0 : current ? wait.followUp : wait.fresh;
+          const waitMs =
+            forced !== undefined ? 0 : current ? Math.max(0, wait.followUp - (now() - startedAt)) : wait.fresh;
           const settled = await within(rating, waitMs);
           const rated = settled.done ? settled.value : undefined;
           reason = rated?.reason;
@@ -209,7 +216,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           });
           if (!settled.done) {
             late = true;
-            if (!current) log.info('auto-effort', 'rating-timeout', { scope, waitMs });
+            log.info('auto-effort', 'rating-timeout', { scope, waitMs, fresh: !current });
             lateSize = applyLateRating(allowed, decision, (answer) =>
               preRunSize({
                 ...(answer.scale ? { scale: answer.scale } : {}),

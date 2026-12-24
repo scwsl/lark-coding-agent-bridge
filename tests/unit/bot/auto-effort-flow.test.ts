@@ -7,7 +7,7 @@ vi.mock('../../../src/agent/auto-effort', async (importOriginal) => {
 });
 
 import { AutoEffortStore, resolveAutoEffort } from '../../../src/agent/auto-effort';
-import { autoEffortByline, startAutoEffort, unratedSizeHint, type StartAutoEffortInput } from '../../../src/bot/auto-effort-flow';
+import { autoEffortByline, RATING_WAIT_MS, startAutoEffort, unratedSizeHint, type StartAutoEffortInput } from '../../../src/bot/auto-effort-flow';
 
 const settings = resolveAutoEffort({ enabled: true })!;
 
@@ -144,6 +144,8 @@ describe('startAutoEffort', () => {
 });
 
 describe('startAutoEffort rating wait', () => {
+  const noWait = { followUp: 0, fresh: 0 };
+
   beforeEach(() => {
     classifyMock.mockReset();
   });
@@ -156,12 +158,32 @@ describe('startAutoEffort rating wait', () => {
     return { promise, resolve };
   }
 
-  it('starts a follow-up on its rung without waiting, and a late rating moves the next message', async () => {
+  it('waits for the rating on a follow-up, so the message itself runs on its rung', async () => {
+    const store = new AutoEffortStore();
+    store.set('p2p:ou_owner', { rung: 3, downVotes: 0, handle: 'sess-1' });
+    classifyMock.mockReturnValue(new Promise((r) => setTimeout(() => r({ rung: 1 }), 5)));
+    const a = await plan(store).pick('sess-1', false);
+    expect(a).toMatchObject({ label: 'high', via: 'down', from: 'max' });
+    expect(a?.lateSize).toBeUndefined();
+  });
+
+  it('counts a follow-up\'s wait from the start of the rating', async () => {
+    const store = new AutoEffortStore();
+    store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
+    classifyMock.mockReturnValue(new Promise(() => undefined));
+    // Preparing the run already took longer than the wait: start at once.
+    let clock = 1_000;
+    const p = plan(store, { now: () => clock });
+    clock += RATING_WAIT_MS.followUp;
+    expect(await p.pick('sess-1', false)).toMatchObject({ label: 'medium', via: 'stay' });
+  });
+
+  it('starts a follow-up on its rung when the wait runs out, and the late rating moves the next message', async () => {
     const store = new AutoEffortStore();
     store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
     const slow = deferred<{ rung: number; reason?: string }>();
     classifyMock.mockReturnValue(slow.promise);
-    const p = plan(store, { texts: ['帮我把账户调度的评估脚本再补一个维度'] });
+    const p = plan(store, { texts: ['帮我把账户调度的评估脚本再补一个维度'], ratingWaitMs: noWait });
     const a = await p.pick('sess-1', false);
     expect(a).toMatchObject({ label: 'medium', via: 'stay' });
     expect(a?.size?.continuation).toBe(true);
@@ -177,7 +199,7 @@ describe('startAutoEffort rating wait', () => {
     store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
     const slow = deferred<{ rung: number; scale?: { subagents: number } }>();
     classifyMock.mockReturnValue(slow.promise);
-    const p = plan(store, { texts: ['把三个区的账户调度评估全部并行重跑一遍'] });
+    const p = plan(store, { texts: ['把三个区的账户调度评估全部并行重跑一遍'], ratingWaitMs: noWait });
     const a = await p.pick('sess-1', false);
     expect(a?.size?.size).toBe('S');
     expect(a?.lateSize).toBeDefined();
@@ -197,7 +219,7 @@ describe('startAutoEffort rating wait', () => {
     store2.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
     const failing = deferred<undefined>();
     classifyMock.mockReturnValue(failing.promise);
-    const b = await plan(store2).pick('sess-1', false);
+    const b = await plan(store2, { ratingWaitMs: noWait }).pick('sess-1', false);
     failing.resolve(undefined);
     await expect(b!.lateSize).resolves.toBeUndefined();
   });
@@ -207,7 +229,7 @@ describe('startAutoEffort rating wait', () => {
     store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
     const slow = deferred<{ rung: number }>();
     classifyMock.mockReturnValue(slow.promise);
-    const p = plan(store);
+    const p = plan(store, { ratingWaitMs: noWait });
     expect(await p.pick('sess-1', false)).toMatchObject({ label: 'medium' });
     p.finish({ handle: 'sess-1', terminal: 'done', durationMs: 30_000 });
     slow.resolve({ rung: 1 });
