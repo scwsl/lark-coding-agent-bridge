@@ -135,7 +135,16 @@ describe('startAutoEffort', () => {
     expect(await plan(store).pick('sess-1', false)).toMatchObject({ label: 'max', via: 'up', from: 'medium' });
   });
 
-    it('keeps the current rung when the rating fails', async () => {
+  it('starts a new conversation on high when the rating fails, within the cap', async () => {
+    classifyMock.mockResolvedValue(undefined);
+    expect(await plan(new AutoEffortStore()).pick(undefined, false)).toMatchObject({ label: 'high', via: 'fresh' });
+    expect(await plan(new AutoEffortStore(), { owner: false, cap: 'medium' }).pick(undefined, false)).toMatchObject({
+      label: 'medium',
+      via: 'fresh',
+    });
+  });
+
+  it('keeps the current rung when the rating fails', async () => {
     const store = new AutoEffortStore();
     store.set('p2p:ou_owner', { rung: 1, downVotes: 0, handle: 'sess-1' });
     classifyMock.mockResolvedValue(undefined);
@@ -242,7 +251,8 @@ describe('startAutoEffort rating wait', () => {
     const slow = deferred<{ rung: number }>();
     classifyMock.mockReturnValue(slow.promise);
     const p = plan(store, { ratingWaitMs: { followUp: 0, fresh: 5 } });
-    expect(await p.pick(undefined, false)).toMatchObject({ label: 'medium', via: 'fresh' });
+    // No rating to go by: high, not the bottom.
+    expect(await p.pick(undefined, false)).toMatchObject({ label: 'high', via: 'fresh' });
     p.finish({ handle: 'sess-1', terminal: 'done', durationMs: 10_000 });
     slow.resolve({ rung: 2 });
     await new Promise((r) => setTimeout(r, 0));

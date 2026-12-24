@@ -10,6 +10,7 @@ import {
   type ClassifierAnswer,
   type ClassifierInput,
   type RungDecision,
+  unratedStartRung,
 } from '../agent/auto-effort';
 import { type RatingScale, type SizeHint, type TaskSize, preRunSize } from '../agent/claude/task-size';
 import type { EffortLevel } from '../config/schema';
@@ -120,7 +121,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
             ...(input.quoted ? { quoted: input.quoted } : {}),
             ...(known ? { current: ladder[known.rung]?.label, ...(known.last ? { last: known.last } : {}) } : {}),
           } satisfies ClassifierInput,
-          { cwd: input.classify.cwd, env: input.classify.env(), ...(input.classify.binary ? { binary: input.classify.binary } : {}) },
+          { cwd: input.classify.cwd, env: input.classify.env, scope, ...(input.classify.binary ? { binary: input.classify.binary } : {}) },
         ).catch(() => undefined)
       : Promise.resolve(undefined);
   const wait = input.ratingWaitMs ?? RATING_WAIT_MS;
@@ -187,6 +188,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         let reason: string | undefined;
         let scale: RatingScale | undefined;
         let late = false;
+        let failed = false;
         let lateSize: Promise<SizeHint | undefined> | undefined;
         if (liveProcess && current) {
           // The message goes to the process this scope still runs: it keeps its model and effort.
@@ -207,11 +209,12 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           const rated = settled.done ? settled.value : undefined;
           reason = rated?.reason;
           scale = rated?.scale;
+          failed = settled.done && !rated && forced === undefined;
           decision = decideRung({
             ladder,
             allowed,
             ...(current ? { current: { rung: current.rung, downVotes: current.downVotes } } : {}),
-            ...(rated ? { target: rated.rung } : {}),
+            ...(rated ? { target: rated.rung } : current ? {} : { target: unratedStartRung(ladder) }),
             ...(forced !== undefined ? { forced } : {}),
           });
           if (!settled.done) {
@@ -241,6 +244,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           ...(reason ? { reason } : {}),
           short,
           ...(late ? { ratingPending: true } : {}),
+          ...(failed ? { ratingFailed: true } : {}),
           waitedMs: now() - startedAt,
         });
         const size = preRunSize({

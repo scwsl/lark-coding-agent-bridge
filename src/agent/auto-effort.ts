@@ -88,6 +88,13 @@ export const DEFAULT_AUTO_EFFORT_LADDER: readonly AutoEffortRung[] = [
 
 const EFFORT_RANK: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultra: 5 };
 
+/**
+ * Where a new conversation starts when its rating failed or came too late.
+ * Of 25 messages whose rating had failed, 22 rated `high` or above when
+ * replayed (2026-12-24): the bottom rung is the wrong guess.
+ */
+const UNRATED_START_EFFORT: EffortLevel = 'high';
+
 /** Up to this many characters (after trimming) a message on a running conversation counts as a follow-up. */
 export const SHORT_FOLLOW_UP_CHARS = 6;
 /** A rung whose model failed a run is skipped for this long (its quota may be used up). */
@@ -138,6 +145,16 @@ export function allowedRungs(
   return out;
 }
 
+/** The rung for a new conversation without a rating: the highest at or under {@link UNRATED_START_EFFORT}. */
+export function unratedStartRung(ladder: readonly AutoEffortRung[]): number {
+  let start = 0;
+  ladder.forEach((rung, i) => {
+    if (rung.manual || rung.climbOnly || rung.model !== ladder[0]?.model) return;
+    if ((EFFORT_RANK[rung.effort] ?? 0) <= EFFORT_RANK[UNRATED_START_EFFORT]!) start = i;
+  });
+  return start;
+}
+
 /** The highest allowed rung at or below `rung`, else the lowest allowed one. */
 function seat(allowed: readonly number[], rung: number): number {
   let pos = 0;
@@ -149,7 +166,8 @@ function seat(allowed: readonly number[], rung: number): number {
 
 /**
  * Where this run lands. `target` is the rating (a rung index; undefined when
- * the rating failed or was skipped), `current` the scope's state when the run
+ * the rating failed or was skipped: a running conversation stays, a new one
+ * starts at the bottom — see {@link unratedStartRung}), `current` the scope's state when the run
  * continues its conversation (undefined: a new one). `allowed` must be
  * non-empty and ascending.
  */
@@ -310,12 +328,24 @@ export interface ClassifyOptions {
   /** An empty directory: the call must not pick up a project's CLAUDE.md. */
   cwd: string;
   /** The account's token (see PickedAccount.env); empty for the CLI's own login. */
-  env?: Record<string, string>;
+  env?: () => Record<string, string>;
+  /** For the log. */
+  scope?: string;
 }
 
+/** Tries per message; all of them share `timeoutMs`. */
+const CLASSIFY_ATTEMPTS = 2;
+/** A retry is only worth starting with this much of `timeoutMs` left (a rating takes 3–5 s). */
+const CLASSIFY_RETRY_MIN_MS = 3_000;
+
+/** Why one rating call gave nothing: it ran out of time, never started, exited non-zero, or answered off-format. */
+type ClassifyFailure = { why: 'timeout' | 'spawn' | 'exit' | 'output' | 'answer'; detail?: string };
+
 /**
- * One tool-less, session-less `claude -p` call that rates the message. Never
- * throws: undefined when it fails, times out or answers off-format.
+ * Rate the message: one tool-less, session-less `claude -p` call, tried again
+ * once when it fails. Never throws: undefined when both tries fail or the
+ * time is up. Failures are logged with their cause, never with the message
+ * or the model's answer.
  */
 export async function classify(
   settings: AutoEffortSettings,
@@ -323,6 +353,30 @@ export async function classify(
   opts: ClassifyOptions,
 ): Promise<ClassifierAnswer | undefined> {
   await mkdir(opts.cwd, { recursive: true }).catch(() => undefined);
+  const deadline = Date.now() + settings.timeoutMs;
+  for (let attempt = 1; ; attempt++) {
+    const startedAt = Date.now();
+    const result = await classifyOnce(settings, input, opts, deadline - startedAt);
+    if ('rung' in result) return result;
+    const retry = attempt < CLASSIFY_ATTEMPTS && deadline - Date.now() >= CLASSIFY_RETRY_MIN_MS;
+    log.warn('auto-effort', 'rating-failed', {
+      ...(opts.scope ? { scope: opts.scope } : {}),
+      attempt,
+      why: result.why,
+      ...(result.detail ? { detail: result.detail } : {}),
+      ms: Date.now() - startedAt,
+      retry,
+    });
+    if (!retry) return undefined;
+  }
+}
+
+async function classifyOnce(
+  settings: AutoEffortSettings,
+  input: ClassifierInput,
+  opts: ClassifyOptions,
+  timeoutMs: number,
+): Promise<ClassifierAnswer | ClassifyFailure> {
   const args = [
     '-p',
     '--model',
@@ -341,10 +395,11 @@ export async function classify(
     classifierSystemPrompt(settings.ladder),
   ];
   // The message goes through stdin, never argv (see ClaudeAdapter.spawnRun).
-  const stdout = await new Promise<string | undefined>((resolve) => {
+  const run = await new Promise<{ code: number | null; out: string; err: string } | ClassifyFailure>((resolve) => {
     let out = '';
+    let err = '';
     let settled = false;
-    const finish = (value: string | undefined): void => {
+    const finish = (value: { code: number | null; out: string; err: string } | ClassifyFailure): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -352,30 +407,40 @@ export async function classify(
     };
     const child = spawnProcess(opts.binary ?? 'claude', args, {
       cwd: opts.cwd,
-      stdio: ['pipe', 'pipe', 'ignore'],
-      env: mergeProcessEnv(process.env, opts.env ?? {}),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Asked for on every try: a used-up account is no longer the one picked.
+      env: mergeProcessEnv(process.env, opts.env?.() ?? {}),
     });
     trackAgentChild(child, opts.binary ?? 'claude');
     const timer = setTimeout(() => {
       child.kill('SIGTERM');
-      finish(undefined);
-    }, settings.timeoutMs);
+      finish({ why: 'timeout' });
+    }, timeoutMs);
     child.stdout?.on('data', (buf: Buffer) => {
       if (out.length < 64_000) out += buf.toString('utf8');
     });
-    child.once('error', () => finish(undefined));
-    child.once('close', (code) => finish(code === 0 ? out : undefined));
+    child.stderr?.on('data', (buf: Buffer) => {
+      if (err.length < 1_000) err += buf.toString('utf8');
+    });
+    child.once('error', (e: NodeJS.ErrnoException) => finish({ why: 'spawn', detail: e.code ?? e.name }));
+    child.once('close', (code) => finish({ code, out, err }));
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(classifierUserPrompt(input));
   });
-  if (!stdout) return undefined;
-  let result: unknown;
+  if ('why' in run) return run;
+  let doc: { result?: unknown; is_error?: unknown } | undefined;
   try {
-    result = (JSON.parse(stdout) as { result?: unknown }).result;
+    doc = JSON.parse(run.out) as { result?: unknown; is_error?: unknown };
   } catch {
-    return undefined;
+    /* not JSON: told apart below */
   }
-  return typeof result === 'string' ? parseClassifierAnswer(settings.ladder, result) : undefined;
+  if (run.code !== 0 || doc?.is_error === true) {
+    // On an error `result` is the CLI's own words ("You've hit your limit…"), not the model's.
+    const said = (doc?.is_error === true && typeof doc.result === 'string' ? doc.result : run.err).trim().slice(0, 160);
+    return { why: 'exit', detail: `code ${run.code}${said ? `: ${said}` : ''}` };
+  }
+  if (typeof doc?.result !== 'string') return { why: 'output', detail: `${run.out.length} chars` };
+  return parseClassifierAnswer(settings.ladder, doc.result) ?? { why: 'answer', detail: `${doc.result.length} chars` };
 }
 
 type StateMap = Record<string, AutoEffortScopeState>;

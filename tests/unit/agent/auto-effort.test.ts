@@ -13,6 +13,7 @@ import {
   isShortFollowUp,
   parseClassifierAnswer,
   resolveAutoEffort,
+  unratedStartRung,
 } from '../../../src/agent/auto-effort';
 
 const ladder = DEFAULT_AUTO_EFFORT_LADDER;
@@ -127,6 +128,19 @@ describe('decideRung', () => {
     });
     expect(decideRung({ ladder, allowed: all, forced: 3 })).toEqual({ rung: 3, downVotes: 0, via: 'forced' });
     expect(decideRung({ ladder, allowed: [0, 1], forced: 3 }).rung).toBe(1);
+  });
+});
+
+describe('unratedStartRung', () => {
+  it('is the high rung, or the highest under it on a ladder without one', () => {
+    expect(ladder[unratedStartRung(ladder)]?.label).toBe('high');
+    const custom = [
+      { label: 'low', model: 'opus', effort: 'low' as const },
+      { label: 'medium', model: 'opus', effort: 'medium' as const },
+      { label: 'xhigh', model: 'opus', effort: 'xhigh' as const },
+    ];
+    expect(unratedStartRung(custom)).toBe(1);
+    expect(unratedStartRung([{ label: 'max', model: 'opus', effort: 'max' as const }])).toBe(0);
   });
 });
 
