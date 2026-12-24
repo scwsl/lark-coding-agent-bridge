@@ -11,7 +11,9 @@ import {
   scheduleSummaryPlain,
   truncate,
 } from '../../scheduler/command';
-import { jobScopeId } from '../../scheduler/runner';
+import { supportedEfforts } from '../../agent/models';
+import type { EffortLevel } from '../../config/schema';
+import { jobEffort, jobScopeId } from '../../scheduler/runner';
 import type { ScheduledJob } from '../../scheduler/types';
 import { log } from '../../core/logger';
 import { formatDateTime } from '../../core/time-format';
@@ -45,6 +47,8 @@ export async function handleCron(args: string, ctx: CommandContext): Promise<voi
       return cronToggle(rest[0] ?? '', true, ctx, scheduler);
     case 'rename':
       return cronRename(rest[0] ?? '', restText.slice((rest[0] ?? '').length).trim(), ctx, scheduler);
+    case 'effort':
+      return cronEffort(rest[0] ?? '', rest[1] ?? '', ctx, scheduler);
     case 'remove':
     case 'rm':
       return cronRemove(rest[0] ?? '', ctx, scheduler);
@@ -148,6 +152,7 @@ async function cronShow(id: string, ctx: CommandContext, scheduler: Scheduler): 
     `- 状态：${jobStatusLine(job)}`,
     `- 工作目录：\`${job.cwd ?? '(profile 默认)'}\``,
     `- 会话：${job.session === 'continue' ? '跨次复用' : '每次新建'}`,
+    `- Effort：${jobEffortLabel(job, ctx)}`,
     `- 创建于：${formatDateTime(job.createdAt)}`,
   ];
   const last = lastRunLine(job);
@@ -231,6 +236,31 @@ async function cronRename(
     ctx,
     parsed.value ? `✏️ 已把 \`${job.id}\` 命名为「${parsed.value}」。` : `✏️ 已清除 \`${job.id}\` 的名称。`,
   );
+}
+
+/** `high（本任务单独设置）` / `xhigh（跟随会话）`. */
+function jobEffortLabel(job: ScheduledJob, ctx: CommandContext): string {
+  const { preferences } = ctx.controls.profileConfig;
+  return `${jobEffort(job, preferences) ?? '默认'}（${job.effort ? '本任务单独设置' : '跟随会话'}）`;
+}
+
+async function cronEffort(id: string, rawLevel: string, ctx: CommandContext, scheduler: Scheduler): Promise<void> {
+  const levels = supportedEfforts(ctx.controls.profileConfig.agentKind);
+  const job = cronJobInScope(id, ctx, scheduler);
+  const level = rawLevel.toLowerCase();
+  if (!job || (level !== 'default' && !levels.includes(level as EffortLevel))) {
+    await reply(
+      ctx,
+      id && !job
+        ? '未找到该任务（只能管理当前会话创建的任务）。'
+        : `用法：\`/cron effort <id> <${levels.join('|')}|default>\`，\`default\` 恢复跟随会话`,
+    );
+    return;
+  }
+  // An undefined effort is dropped when the store serialises, which clears it.
+  const updated = scheduler.jobs.update(job.id, { effort: level === 'default' ? undefined : (level as EffortLevel) }) ?? job;
+  log.info('scheduler', 'job-effort', { jobId: job.id, effort: level, scope: ctx.scope });
+  await reply(ctx, `✅ ${jobTitleMd(job)} 的 effort：${jobEffortLabel(updated, ctx)}，下次运行生效。`);
 }
 
 // ─── /account ─────────────────────────────────────────────────────────────

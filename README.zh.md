@@ -310,7 +310,7 @@ lark-channel-bridge profile export <name> --include-secrets --yes
 | `/worktree [add\|use\|remove]` | 管理任务级 worktree，会话自动跟着切 |
 | `/pr [编号\|链接]` | 当前分支的 PR、CI 与评审状态 |
 | `/cron add <时间> \| <任务>` | 新建定时任务 |
-| `/cron list\|show\|run\|pause\|resume\|remove` | 管理定时任务 |
+| `/cron list\|show\|run\|pause\|resume\|rename\|effort\|remove` | 管理定时任务 |
 | `/ps` | 列出本机 bridge 进程 |
 | `/exit <id\|#>` | 停止指定 bridge 进程 |
 | `/reconnect` | 强制 WebSocket 重连 |
@@ -491,6 +491,7 @@ Web 控制台「配置」页有「课堂精练」卡片：显示目标仓库、�
 
 - **时间写法**：标准 5 字段 cron（分 时 日 月 周，支持列表、区间和 `*/步长`）、`@hourly` / `@daily` / `@weekly` / `@monthly` 别名，以及一次性的 `in <时长>` 和 `at <时刻>`。全部按宿主机本地时区计算。`|` 用来分隔时间和任务内容。
 - **每个任务独立 scope**：任务跑在自己的会话 scope（`cron:<id>`）里，工作目录取创建时的当前目录，不会和聊天本身的会话互相干扰。加 `--continue` 可以让多次运行复用同一个会话，默认每次都是新会话。
+- **档位**：定时任务不参与自动分级，默认用所在会话的 effort（`chatEffort`，没有则用 `effort`）；`/cron effort <id> high` 给某个任务单独设一档，`default` 恢复跟随会话。
 - **结果投递**：结果以一条完成后的消息发出，样式跟随 `/config` 的回复方式（完整卡片、结果卡片、纯文本、markdown）：结果卡片和纯文本（`textReplyFinalOnly` 开着时）只发最终答案、不带过程说明，任务名和计划作为题头；不是实时流——任务触发时不一定有人在看。运行时 `LARK_CHANNEL_RUN_CONTEXT` 指向一份上下文文件，发起人是任务创建者（设备指令台账据此记录）。在话题里创建的任务会回到那个话题里。
 - **权限**：`/cron` 仅管理员可用，并且每次触发都会重新校验创建者的权限——把某人移出名单，他留下的任务也会随之停摆。任务只能在创建它的会话里管理。
 - **触发时机**：只有持有该 profile 的进程会 tick 调度器，所以任务不会重复触发；bridge 没在跑的时候不会执行。错过超过 6 小时的 cron 触发会跳过而不是补跑（笔记本睡过 09:00、10:00 醒来仍会执行）；一次性任务即使迟到也一定会执行。

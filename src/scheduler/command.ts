@@ -13,6 +13,7 @@ export const CRON_USAGE = [
   '`/cron run <id>` — 立刻跑一次（不影响排期）',
   '`/cron pause <id>` / `/cron resume <id>` — 暂停 / 恢复',
   '`/cron rename <id> <名称>` — 改名（名称留空则清除）',
+  '`/cron effort <id> <档位>` — 单独设 effort（`default` 恢复跟随会话）',
   '`/cron remove <id>` — 删除',
   '',
   '**时间写法**',

@@ -8,7 +8,7 @@ vi.mock('../../../src/bot/run-flow', () => ({
   recordRunSessionEvent: mocks.recordRunSessionEvent,
 }));
 
-const { runScheduledJob, jobScopeId } = await import('../../../src/scheduler/runner');
+const { runScheduledJob, jobEffort, jobScopeId } = await import('../../../src/scheduler/runner');
 const { createDefaultProfileConfig } = await import('../../../src/config/profile-schema');
 import type { AgentEvent } from '../../../src/agent/types';
 import type { ScheduledJob } from '../../../src/scheduler/types';
@@ -177,6 +177,20 @@ describe('scheduled job runs', () => {
         scope: expect.objectContaining({ source: 'cron', actorId: OWNER, chatId: 'oc_chat' }),
       }),
     );
+  });
+
+  it('runs at the job’s own effort, else at the chat’s', async () => {
+    mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
+    await runScheduledJob(makeDeps(), job({ effort: 'high' }));
+    const input = mocks.startRunFlow.mock.calls[0]![0] as { pickLevel: () => Promise<unknown> };
+    await expect(input.pickLevel()).resolves.toEqual({ effort: 'high' });
+
+    const prefs = { effort: 'medium' as const, chatEffort: { oc_chat: 'xhigh' as const } };
+    expect(jobEffort(job({ effort: 'high' }), prefs)).toBe('high');
+    expect(jobEffort(job(), prefs)).toBe('xhigh');
+    expect(jobEffort(job({ chatId: 'oc_other' }), prefs)).toBe('medium');
+    // A mistyped level in jobs.json is as good as none.
+    expect(jobEffort(job({ effort: 'hihg' as never }), prefs)).toBe('xhigh');
   });
 
   it('starts a fresh session by default and keeps one when asked to continue', async () => {

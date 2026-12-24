@@ -181,6 +181,26 @@ describe('/cron', () => {
     expect(h.store.get(created.id)?.nextRunAt).toBeGreaterThan(Date.now());
   });
 
+  it('sets a job’s own effort and clears it again', async () => {
+    const h = await createHarness();
+    await h.run('/cron add @daily | 巡检');
+    const { id } = h.store.list()[0]!;
+
+    await h.run(`/cron effort ${id} high`);
+    expect(h.store.get(id)?.effort).toBe('high');
+    expect(lastMarkdown(h.channel)).toContain('high（本任务单独设置）');
+    await h.run(`/cron show ${id}`);
+    expect(lastMarkdown(h.channel)).toContain('Effort：high（本任务单独设置）');
+
+    await h.run(`/cron effort ${id} turbo`);
+    expect(lastMarkdown(h.channel)).toContain('用法');
+    expect(h.store.get(id)?.effort).toBe('high');
+
+    await h.run(`/cron effort ${id} default`);
+    expect(h.store.get(id)?.effort).toBeUndefined();
+    expect(lastMarkdown(h.channel)).toContain('跟随会话');
+  });
+
   it('says so when the bridge has no scheduler', async () => {
     const h = await createHarness({ withScheduler: false });
 

@@ -21,6 +21,7 @@ import { isCreator } from '../policy/access';
 import { findRelevantNotes } from '../knowledge/relevance';
 import type { Controls } from '../commands/types';
 import {
+  ALL_EFFORT_LEVELS,
   effortPrefForChat,
   getCronRunMaxMs,
   getFinalCardPreference,
@@ -29,6 +30,7 @@ import {
   getShowToolCalls,
   isOwnerNotifyChat,
   resolveBotOverload,
+  type EffortLevel,
 } from '../config/schema';
 import { log } from '../core/logger';
 import { canUseDm, canUseGroup } from '../policy/access';
@@ -54,6 +56,14 @@ export interface JobRunnerDeps {
 /** Session scope for a job — one conversation per job, never shared with a chat. */
 export function jobScopeId(jobId: string): string {
   return `cron:${jobId}`;
+}
+
+/** The effort a job runs at: its own, else its chat's. Pass it through `resolveEffortArg` for the per-agent gating. */
+export function jobEffort(
+  job: Pick<ScheduledJob, 'effort' | 'chatId'>,
+  prefs: Parameters<typeof effortPrefForChat>[0],
+): EffortLevel | undefined {
+  return job.effort && ALL_EFFORT_LEVELS.includes(job.effort) ? job.effort : effortPrefForChat(prefs, job.chatId);
 }
 
 /**
@@ -140,6 +150,8 @@ export async function runScheduledJob(
     ...(runContextFile ? { runContextFile } : {}),
     // 任务体量: the job's past runs size the next one.
     sizeKey: `job:${job.id}`,
+    // Jobs are not rated: their own effort, else the chat's.
+    pickLevel: async () => ({ effort: jobEffort(job, deps.controls.profileConfig.preferences) }),
     observability: {
       profile: deps.controls.profile,
       agent: capability.agentId,
@@ -287,7 +299,7 @@ async function deliver(
   }
   const header = `⏰ 定时任务 ${jobTitleMd(job)} · ${scheduleLabel(job)}`;
   if (replyMode === 'card') {
-    const options = await cardOptions(deps, job.chatId);
+    const options = await cardOptions(deps, job);
     const cardOf = (s: RunState): object => renderCard(headedState(s, header), options);
     const sent = await sendToJobChat(deps, job, { card: cardOf(state) });
     await followWithCode(deps, job, state, sent, cardOf, false);
@@ -407,14 +419,14 @@ async function sendToJobChat(
   return { ...(result?.messageId ? { messageId: result.messageId } : {}), threaded: false };
 }
 
-async function cardOptions(deps: JobRunnerDeps, chatId: string): Promise<RunCardRenderOptions> {
+async function cardOptions(deps: JobRunnerDeps, job: ScheduledJob): Promise<RunCardRenderOptions> {
   const { profileConfig } = deps.controls;
   return {
     meta: {
       title: deps.channel.botIdentity?.name ?? deps.controls.profile,
       agent: profileConfig.agentKind,
       model: modelLabel(profileConfig.agentKind, profileConfig.preferences.model),
-      effort: resolveEffortArg(profileConfig.agentKind, effortPrefForChat(profileConfig.preferences, chatId)),
+      effort: resolveEffortArg(profileConfig.agentKind, jobEffort(job, profileConfig.preferences)),
       provider: agentDescriptor(profileConfig.agentKind).provider,
       sponsor: await agentAccountName(profileConfig),
     },
