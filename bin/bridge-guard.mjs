@@ -48,6 +48,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { quietQueries } from './guard-query-tools.mjs';
+import { spellNotes } from './guard-notes.mjs';
 
 const CONTROL = /\blark-channel-bridge\b|\blaunchctl\b|bridge-restart-when-idle|bridge_watchdog/;
 // Wrappers and `VAR=value` prefixes (quoted values included) in front of the
@@ -167,6 +168,17 @@ function commandPaths(cmd, cwd) {
 }
 
 /**
+ * Where the path at the start of `text` ends up once `..` is worked out
+ * (`/open/../closed`, `"/open/"../closed`), or null when that cannot be told.
+ */
+function landing(text) {
+  const path = /^[^\s;|&()<>]*/.exec(text)[0].replace(/['"\\]/g, '');
+  if (/\/\.[{[*?$]/.test(path)) return null;
+  if (!/(?:^|[/,{])\.\.(?:[/,}]|$)/.test(path)) return path;
+  return /\*\*|[$`{]/.test(path) ? null : resolve(path);
+}
+
+/**
  * Where `segment` names `rule.path` outside its allowed sub-paths: the text
  * from that mention on, or null. A longer name that only starts the same
  * (`~/.lark-channel-workspaces` for `~/.lark-channel`) is another place.
@@ -179,7 +191,8 @@ function mentioned(segment, rule) {
     const next = segment[from];
     if (next !== undefined && next !== '/' && PATH_CHAR.test(next)) continue;
     const rest = segment.slice(at);
-    if (!(rule.allow ?? []).some((re) => new RegExp(`^${re}`).test(rest))) return rest;
+    const allowed = (path) => path !== null && (rule.allow ?? []).some((re) => new RegExp(`^${re}`).test(path));
+    if (!allowed(rest) || !allowed(landing(rest))) return rest;
   }
 }
 
@@ -308,7 +321,13 @@ function isGitRead(trimmed) {
 }
 
 function isWriteVerb(trimmed) {
-  return (WRITE_VERB.test(trimmed) && !isGitRead(trimmed)) || IN_PLACE.test(trimmed);
+  return (WRITE_VERB.test(trimmed) && !isGitRead(trimmed)) || IN_PLACE.test(trimmed) || isUniqToFile(trimmed);
+}
+
+/** `uniq in out` writes its second name. */
+function isUniqToFile(trimmed) {
+  const args = /^(?:(?:do|then|else|time|!|\{|repeat\s+\d+)\s+)*(?:\/\S*\/)?uniq\s+([\s\S]*)/.exec(trimmed)?.[1];
+  return !!args && shellWords(args).filter((w) => !/^(?:-.+|\d+)$/.test(w.text)).length > 1;
 }
 
 /**
@@ -604,7 +623,7 @@ function blankSearchPatterns(cmd) {
 function writesInto(segment, rule, home) {
   const trimmed = segment.trim();
   if (writesInFence(trimmed, rule.path, home)) return true;
-  return new RegExp(`>{1,2}\\s*['"]?${escapeRe(rule.path)}(?![^/\\s'"\`;|&()<>])`).test(segment);
+  return new RegExp(`>{1,2}\\s*[^\\s;|&()<>]*${escapeRe(rule.path)}(?![^/\\s'"\`;|&()<>])`).test(segment);
 }
 
 // Commands whose last argument is the only place they write to.
@@ -802,7 +821,7 @@ function notesHint(text, cfg) {
   if (!cfg.notesPattern || !new RegExp(`^${cfg.notesPattern}`).test(text)) return undefined;
   return (
     '知识笔记要用完整路径按子目录读：<notesDir>/global/、<notesDir>/global-external/、<notesDir>/external/ 和本会话自己的目录都能读；' +
-    '不要 cd 进笔记目录根，也不要对整个笔记目录搜索，按关键词找写成 ' +
+    '不要对整个笔记目录搜索或列目录，按关键词找写成 ' +
     '`grep -ril <关键词> <notesDir>/global <notesDir>/global-external <notesDir>/external`，照这个写法重新执行即可。' +
     `global-owner/ 和其他会话的笔记不对外，要读的是这些就停止这一步，${giveUp(cfg)}。`
   );
@@ -920,7 +939,8 @@ function queryTools(cfg) {
 }
 
 function decideBash(command, cfg, cwd, depth = 0) {
-  const given = normalize(String(command ?? ''), cfg.home);
+  const typed = normalize(String(command ?? ''), cfg.home);
+  const given = depth === 0 && cfg.notesPattern ? spellNotes(typed, { rootPattern: cfg.notesPattern, open: cfg.allowPatterns ?? [] }) : typed;
   if (CONTROL.test(given) || CONTROL.test(unquoted(given))) {
     return deny('这条命令会控制 bridge 进程（启停、重启或 launchd）');
   }

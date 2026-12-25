@@ -28,7 +28,7 @@ const PYTHON_RUNS =
 const AWK_RUNS = /\bsystem\b|\bgetline\b|\||@/;
 // Names whose value changes which program runs, or how. zsh ties the lower-case
 // arrays to the variables, and `functions[x]=` defines a function.
-const LIVE_NAME =
+export const LIVE_NAME =
   /^(?:PATH|HOME|PWD|OLDPWD|ENV|CDPATH|FPATH|MODULE_PATH|ZDOTDIR|SHELL|SHELLOPTS|PAGER|EDITOR|VISUAL|TMPPREFIX|NULLCMD|READNULLCMD|BASH\w*|GIT_\w*|SSH_\w*|LARK\w*|PYTHON(?!UNBUFFERED$)\w*|NODE_\w*|DYLD_\w*|LD_\w*|PRODQ_\w*|KUBECONFIG|path|fpath|cdpath|module_path|functions|aliases|galiases|saliases|commands|builtins|options|dis_\w*|\w*_functions)$/;
 const ASSIGNMENT = /^([A-Za-z_]\w*)\+?=/;
 const LOOKS_LIKE_SQL = /^[\s(]*(?:select|show|desc|describe|explain|with)\s/i;
@@ -58,7 +58,7 @@ function dollar(cmd, i) {
  * a word being `{ start, end, text, refs, odd }`. Null for anything this does
  * not read with certainty.
  */
-function scan(cmd) {
+export function scan(cmd) {
   const commands = [];
   const functions = new Set();
   const heredocs = [];
@@ -229,7 +229,7 @@ function scan(cmd) {
 }
 
 /** A command of `PASSES_DATA` in a form that cannot run what it is given. */
-function passesData(name, args) {
+export function passesData(name, args) {
   const texts = args.map((w) => w.text);
   const plain = (w) => w.refs.every((ref) => /^\$[?#!]$/.test(ref));
   switch (name) {

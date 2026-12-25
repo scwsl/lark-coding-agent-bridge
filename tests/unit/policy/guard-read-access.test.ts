@@ -76,7 +76,7 @@ describe('guest runs: knowledge notes', () => {
   });
 
   it('tells the agent how to read the notes instead', () => {
-    const res = bash(`cd ${NOTES}; ls global/`);
+    const res = bash(`cd ${NOTES}; ls`);
     expect(res.code).toBe(2);
     expect(res.stderr).toContain('<notesDir>/global/');
   });

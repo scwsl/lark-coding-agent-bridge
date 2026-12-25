@@ -334,7 +334,7 @@ export function guestAccessInstruction(guard: RunGuard): string | undefined {
     '- 另外还有技能目录、本次的附件，以及本会话自己保存的工具输出。',
     '知识笔记用 `<notesDir>/<笔记名>.md` 的完整路径读；按关键词找写成 ' +
       '`grep -ril <关键词> <notesDir>/global <notesDir>/global-external <notesDir>/external`。' +
-      '不要 cd 进 notesDir 根目录，也不要对它整体搜索：global-owner/ 和其他会话的笔记不对外。',
+      '不要对 notesDir 根目录整体搜索或列目录：global-owner/ 和其他会话的笔记不对外。',
   ].join('\n');
 }
 
