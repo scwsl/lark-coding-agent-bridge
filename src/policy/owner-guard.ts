@@ -59,7 +59,44 @@ export interface RunGuard {
   openDirs?: OpenDir[];
   /** Regex (anchored) for the knowledge notes tree, read by sub-path only. */
   notesPattern?: string;
+  /** Scripts that refuse anything but reads: the hook takes their SQL as data. */
+  queryTools?: QueryTool[];
 }
+
+/** A read-only query script; `kind` says which of its arguments are SQL. */
+export interface QueryTool {
+  path: string;
+  kind: 'prodq' | 'yq';
+}
+
+/**
+ * The query scripts of the synced skill libraries, each only when it checks
+ * its statements with the shared read-only check: an older copy, whose own
+ * check could be talked round, stays under the shell rules.
+ */
+function queryTools(lc: string): QueryTool[] {
+  const libraries = profileDirs(lc).flatMap((dir) => listDirs(join(dir, 'skill-libraries')));
+  return libraries.flatMap((library) => {
+    const skills = join(library, 'skills');
+    if (!existsSync(join(skills, 'occam-common', 'sql_readonly.py'))) return [];
+    return QUERY_SCRIPTS.filter((s) => {
+      try {
+        return readFileSync(join(skills, s.checkedBy), 'utf8').includes('from sql_readonly import readonly_statements');
+      } catch {
+        return false;
+      }
+    }).map((s): QueryTool => ({ path: join(skills, s.path), kind: s.kind }));
+  });
+}
+
+const QUERY_SCRIPTS = [
+  {
+    path: 'antelope-prod-readonly-query/scripts/prodq.sh',
+    checkedBy: 'antelope-prod-readonly-query/scripts/prodq.py',
+    kind: 'prodq',
+  },
+  { path: 'antelope-yearning-query/scripts/yq.py', checkedBy: 'antelope-yearning-query/scripts/yq.py', kind: 'yq' },
+] as const;
 
 /** One place opened to a guest run, as told to the agent. */
 export interface OpenDir {
@@ -186,6 +223,7 @@ export function ownerOnlyGuard(opts: {
       ...(opts.workspace ? [{ path: opts.workspace, readOnly: false }] : []),
     ],
     notesPattern: `${notesRoot}${NAME_END}`,
+    queryTools: queryTools(lc),
   };
 }
 
@@ -349,8 +387,12 @@ export function restrictedChatInstruction(chat: RestrictedChat): string {
 
 /** Each profile directory of the bridge home. */
 function profileDirs(lc: string): string[] {
+  return listDirs(join(lc, 'profiles'));
+}
+
+function listDirs(dir: string): string[] {
   try {
-    return readdirSync(join(lc, 'profiles')).map((name) => join(lc, 'profiles', name));
+    return readdirSync(dir).map((name) => join(dir, name));
   } catch {
     return [];
   }
@@ -411,6 +453,7 @@ export function claudeGuardArgs(
         ...(guard.refusal ? { refusal: guard.refusal } : {}),
         ...(guard.openDirs?.length ? { openDirs: guard.openDirs } : {}),
         ...(guard.notesPattern ? { notesPattern: guard.notesPattern } : {}),
+        ...(guard.queryTools?.length ? { queryTools: guard.queryTools } : {}),
       }),
     },
   };

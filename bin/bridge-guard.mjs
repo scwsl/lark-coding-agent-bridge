@@ -32,6 +32,10 @@
 //                guessed path outside them is pointed back to
 //   "notesPattern": "regex" — the knowledge notes tree, read by sub-path only
 //
+// "queryTools": [{ "path": "/abs/prodq.sh", "kind": "prodq" | "yq" }, …] are
+// scripts that refuse any statement but a read. Their SQL is data here
+// (guard-query-tools.mjs); everything around it is checked as usual.
+//
 // The run's own saved tool output (`~/.claude/projects/<p>/<session>/tool-results`,
 // named by the hook's `session_id` and `transcript_path`) is always readable.
 //
@@ -43,6 +47,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { quietQueries } from './guard-query-tools.mjs';
 
 const CONTROL = /\blark-channel-bridge\b|\blaunchctl\b|bridge-restart-when-idle|bridge_watchdog/;
 // Wrappers and `VAR=value` prefixes (quoted values included) in front of the
@@ -638,7 +643,7 @@ function writesFromInside(trimmed, here, fence, home) {
 // delimiter turns off expansion and nothing runs it, so prose such as
 // "SEA / EUR" in there is not a path. Bodies fed to anything else
 // (`bash <<'EOF'`, `cat <<'EOF' | sh`) or left unquoted (`$(…)` expands) stay checked.
-const HEREDOC = /^([^\n]*<<-?[ \t]*(['"])([A-Za-z_][\w-]*)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*$/gm;
+const HEREDOC = /^([^\n]*(?<!<)<<-?[ \t]*(['"])([A-Za-z_][\w-]*)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*$/gm;
 
 function isDataSink(header) {
   const segment = header.split(/&&|\|\||;/).find((s) => s.includes('<<')) ?? '';
@@ -653,13 +658,11 @@ function stripDataHeredocs(cmd) {
 const LIVE_VARS = /^(?:PATH|HOME|PWD|OLDPWD|IFS|ENV|CDPATH|SHELL|PAGER|EDITOR|VISUAL|BASH\w*|GIT_\w*|SSH_\w*|LARK\w*|PYTHON\w*|NODE_\w*|DYLD_\w*|LD_\w*)$/;
 
 /**
- * `N=<dir>; cat $N/a.md` reads `<dir>/a.md`: put a plain path given to a
- * variable where the variable is used, so the checks see the place that is
- * really read, not the bare directory in the assignment. Only for a name set
- * once, to a literal, before its first use, and used as `$N` / `${N}` only.
+ * Variables of `cmd` that hold a plain path: a name set once, to a literal,
+ * before its first use, and used as `$N` / `${N}` only.
  */
-function expandPlainVars(cmd) {
-  let out = cmd;
+function plainVars(cmd) {
+  const found = [];
   for (const m of cmd.matchAll(/(?:^|[;\n])[ \t]*([A-Za-z_]\w*)=(['"]?)([\w./~-]*\/[\w./~-]*)\2[ \t]*(?=;(?!;)|\n|$)/g)) {
     const [whole, name, , value] = m;
     if (LIVE_VARS.test(name)) continue;
@@ -667,7 +670,19 @@ function expandPlainVars(cmd) {
     const uses = [...cmd.matchAll(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, 'g'))].map((x) => x.index);
     const setAt = m.index + whole.indexOf(`${name}=`);
     if (names.length !== uses.length + 1 || uses.some((at) => at < setAt)) continue;
-    const assignment = whole.slice(whole.indexOf(`${name}=`));
+    found.push({ name, value, assignment: whole.slice(whole.indexOf(`${name}=`)) });
+  }
+  return found;
+}
+
+/**
+ * `N=<dir>; cat $N/a.md` reads `<dir>/a.md`: put a plain path given to a
+ * variable where the variable is used, so the checks see the place that is
+ * really read, not the bare directory in the assignment.
+ */
+function expandPlainVars(cmd) {
+  let out = cmd;
+  for (const { name, value, assignment } of plainVars(cmd)) {
     out = out
       .replace(assignment, () => ':')
       .replace(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, 'g'), () => value);
@@ -815,9 +830,22 @@ function insideHint(cfg) {
   );
 }
 
+/** Does a query script's `--out` name a file inside a write-fenced place? */
+function outFence(segment, here, cfg) {
+  for (const [, , target] of segment.matchAll(/\s--out(?:=|\s+)(['"]?)([^\s'"`;|&()<>]+)/g)) {
+    // `$OUT/x.csv` may point anywhere: judged by its assignment, like any path.
+    if (target.includes('$')) continue;
+    const fence = writeFence(resolve(here, target), cfg);
+    if (fence) return fence;
+  }
+  return null;
+}
+
 /** A refusal for a segment that touches an owner-only area, or null. */
 function fencedArea(segment, here, cfg) {
   const trimmed = segment.trim();
+  const out = cfg.queryLine ? outFence(segment, here, cfg) : null;
+  if (out) return deny(`这条命令会把查询结果写进 ${out.path}`, insideHint(cfg));
   // `cd <read-only> && touch x` writes there without naming it again.
   const fence = writeFence(here, cfg);
   if (fence && writesFromInside(trimmed, here, fence, cfg.home)) return deny(`这条命令会改动 ${fence.path}`, insideHint(cfg));
@@ -886,11 +914,19 @@ function unquoted(cmd) {
   return cmd.replace(/\\\n/g, '').replace(/['"\\]/g, '');
 }
 
+/** The read-only query scripts this run may call but could not have changed. */
+function queryTools(cfg) {
+  return (cfg.queryTools ?? []).filter((tool) => (cfg.rules ?? []).some((rule) => within(tool.path, rule.path)));
+}
+
 function decideBash(command, cfg, cwd, depth = 0) {
-  const full = normalize(String(command ?? ''), cfg.home);
-  if (CONTROL.test(full) || CONTROL.test(unquoted(full))) {
+  const given = normalize(String(command ?? ''), cfg.home);
+  if (CONTROL.test(given) || CONTROL.test(unquoted(given))) {
     return deny('这条命令会控制 bridge 进程（启停、重启或 launchd）');
   }
+  // The SQL of a read-only query script is judged by the script. Only on the
+  // command itself: what surrounds a nested script is not known here.
+  const full = depth === 0 ? quietQueries(given, { tools: queryTools(cfg), home: cfg.home, cwd, vars: new Map(plainVars(given).map((v) => [v.name, v.value])) }) : given;
   // What a search looks for is text: `git grep "INSERT INTO t"` and
   // `grep -r "kubectl delete" docs` run neither.
   // Where the Write tool's content is held to the same rules (restricted
@@ -905,10 +941,11 @@ function decideBash(command, cfg, cwd, depth = 0) {
     if (hit) return deny('这条命令属于仅限主人的操作', deniedHint(hit[0], cfg));
   }
   const cmd = quietQuotedRedirects(blankSearchPatterns(stripDataHeredocs(expandPlainVars(full))));
+  const queryLine = (cfg.queryTools ?? []).some((tool) => cmd.includes(tool.path.split('/').pop()));
   const segments = cmd.split(SEGMENTS).filter((s) => s.trim());
   // Owner-only areas first, wherever they come in the command.
   const fencedRefusal = walkSegments(segments, cwd, (segment, here) => {
-    const refused = fencedArea(segment, here, cfg);
+    const refused = fencedArea(segment, here, { ...cfg, queryLine });
     if (refused) return { refused };
     const cd = cdTarget(segment, here);
     if (cd?.unknown) {
@@ -1044,7 +1081,7 @@ function textRefusal(text, cfg, here) {
 }
 
 // Any heredoc, quoted or not: its body is input, never a command line here.
-const ANY_HEREDOC = /^([^\n]*<<-?[ \t]*(['"]?)([A-Za-z_][\w-]*)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*$/gm;
+const ANY_HEREDOC = /^([^\n]*(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_][\w-]*)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3[ \t]*$/gm;
 
 function scriptRefusal(full, cmd, segments, cfg, cwd, depth) {
   const runs = [];
