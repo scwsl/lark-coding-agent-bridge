@@ -15,6 +15,7 @@ import type { SessionStore } from '../session/store';
 import type { WorkspaceStore } from '../workspace/store';
 import { commandSessionCatalogIdentity } from './session-catalog-identity';
 import { scopeKey } from './scope';
+import type { SkillClickLog } from './skill-click-log';
 import { lookupMessageThreadId } from './thread-id';
 
 /** Marker key on a button's value object that flags the cardAction as
@@ -80,6 +81,8 @@ export interface CardDispatchDeps {
   chatModeCache: ChatModeCache;
   callbackAuth?: CallbackAuth;
   autoResumer?: AutoResumer;
+  /** Record of who clicked which skill button. */
+  skillClicks?: SkillClickLog;
   callbackPolicyFingerprint?: string;
   callbackPolicyFingerprintForScope?: (scope: string) => string | undefined;
 }
@@ -112,6 +115,12 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<void> {
       ? canUseDm(deps.controls.profileConfig, deps.controls, operatorId)
       : canUseGroup(deps.controls.profileConfig, deps.controls, chatId, operatorId);
   if (!accessDecision.ok) {
+    // The click goes no further, but the skill may still want to know who tried.
+    if (SKILL_CALLBACK_MARKER in payload) {
+      const click = skillClick(payload);
+      const form = formValue === undefined ? undefined : skillForm(formValue);
+      if (click && form !== null) await recordSkillClick(deps, click, form, false);
+    }
     log.info('cardAction', 'skip-not-allowed-user', {
       operator: operatorId.slice(-6),
       reason: accessDecision.reason,
@@ -141,6 +150,8 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<void> {
       });
       return;
     }
+    // On disk before the agent hears of it: the skill's script reads it back.
+    await recordSkillClick(deps, click, form, true);
     forwardToAgent(deps, click, form, scope, threadId, isP2p);
     return;
   }
@@ -212,6 +223,23 @@ export async function handleCardAction(deps: CardDispatchDeps): Promise<void> {
   }
 
   return;
+}
+
+async function recordSkillClick(
+  deps: CardDispatchDeps,
+  click: Record<string, string>,
+  form: Record<string, unknown> | undefined,
+  allowed: boolean,
+): Promise<void> {
+  await deps.skillClicks?.record({
+    operator: deps.evt.operator.openId,
+    ...(deps.evt.operator.name ? { operatorName: deps.evt.operator.name } : {}),
+    chatId: deps.evt.chatId,
+    messageId: deps.evt.messageId,
+    click,
+    ...(form ? { form } : {}),
+    allowed,
+  });
 }
 
 async function resolveScope(

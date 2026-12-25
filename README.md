@@ -418,6 +418,8 @@ Mirrors live in `~/.lark-channel/profiles/<profile>/skill-libraries/<name>/`. Ea
 The Skill libraries card on the Web console's Configuration page does the same: it lists each library's commit, last sync and loaded skills (shadowed ones struck through), and can add a library (saved only after the pull succeeds), sync one or all, remove one and change the interval. Pulls and mirror removal run on the spot; config changes apply at once for profiles the console hosts, and on the next restart for profiles hosted by another process — if such a process re-pulls a removed library before then, the mirror is swept at its start-up because the config no longer lists it.
 
 
+Every click on a skill card's button is recorded in `profiles/<profile>/card-clicks.jsonl` (kept 90 days) with the clicker's real open_id, the button and the form values — including clicks access control turned away (`allowed: false`, never forwarded to the agent) — so a skill's script can check who clicked. A skill that must react on the spot gets `"clickHooks": { "acme:deploy": ["/usr/bin/python3", "/abs/hook.py"] }` in the `skills` section: after each click the bridge also runs `<command> click --id <click id>`. Config file only; the command must start with an absolute path.
+
 ### Dream consolidation (课堂精练, off by default)
 
 Rules agreed in a chat, verified conclusions and procedures that worked are easy to forget to `/memory add`. With dream consolidation on, an admin can have the bot go back over finished conversations and turn what is worth keeping into **Draft PRs for review**: memory and notes against the knowledge repository, skills against a shared skill library. Nothing takes effect before a human merges; the bridge never merges.

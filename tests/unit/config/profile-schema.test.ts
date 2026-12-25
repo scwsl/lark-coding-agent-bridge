@@ -129,6 +129,7 @@ describe('profile schema', () => {
           'junk',
         ],
         syncIntervalMinutes: -5,
+        clickHooks: { 'a:b': ['/usr/bin/python3', 'flow.py'], rel: ['python3'], empty: [], str: '/bin/x', mixed: ['/bin/x', 1] },
       },
     });
     expect(cfg.skills).toEqual({
@@ -137,6 +138,7 @@ describe('profile schema', () => {
         { name: 'bad-path', url: '/srv/skills' },
       ],
       syncIntervalMinutes: 0,
+      clickHooks: { 'a:b': ['/usr/bin/python3', 'flow.py'] },
     });
     expect(normalizeProfileConfig({ schemaVersion: 2, agentKind: 'claude', accounts: { app } }).skills).toBeUndefined();
   });

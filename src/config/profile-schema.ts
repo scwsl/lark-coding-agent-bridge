@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { AGENT_KINDS, isAgentKind, type AgentKind } from '../agent/registry';
 import type {
   AppCredentials,
@@ -307,6 +308,13 @@ export interface SkillsConfig {
    * start-up and `/skills lib sync`.
    */
   syncIntervalMinutes?: number;
+  /**
+   * Skill name → command (absolute path first) run as `<command> click --id <id>`
+   * after each click on one of that skill's card buttons. The click itself is in
+   * the profile's `card-clicks.jsonl`. Config file only. See
+   * `src/bot/skill-click-log.ts`.
+   */
+  clickHooks?: Record<string, string[]>;
 }
 
 /**
@@ -836,7 +844,7 @@ export function isSafeSkillLibraryPath(path: string): boolean {
  */
 function normalizeSkills(input: unknown): SkillsConfig | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
-  const raw = input as { libraries?: unknown; syncIntervalMinutes?: unknown };
+  const raw = input as { libraries?: unknown; syncIntervalMinutes?: unknown; clickHooks?: unknown };
   const trimmed = (value: unknown): string[] =>
     stringArray(value)
       .map((item) => item.trim())
@@ -867,8 +875,25 @@ function normalizeSkills(input: unknown): SkillsConfig | undefined {
     typeof raw.syncIntervalMinutes === 'number' && Number.isFinite(raw.syncIntervalMinutes)
       ? Math.max(0, Math.floor(raw.syncIntervalMinutes))
       : undefined;
-  if (libraries.length === 0 && interval === undefined) return undefined;
-  return { libraries, ...(interval !== undefined ? { syncIntervalMinutes: interval } : {}) };
+  const clickHooks = normalizeClickHooks(raw.clickHooks);
+  if (libraries.length === 0 && interval === undefined && !clickHooks) return undefined;
+  return {
+    libraries,
+    ...(interval !== undefined ? { syncIntervalMinutes: interval } : {}),
+    ...(clickHooks ? { clickHooks } : {}),
+  };
+}
+
+/** Keeps only non-empty commands of plain strings that start with an absolute path. */
+function normalizeClickHooks(input: unknown): Record<string, string[]> | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const hooks = Object.entries(input).filter(
+    (entry): entry is [string, string[]] =>
+      Array.isArray(entry[1]) &&
+      entry[1].every((part) => typeof part === 'string' && part !== '') &&
+      isAbsolute(entry[1][0] ?? ''),
+  );
+  return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
 /** Same rules as the skills interval: a negative number means `0`, anything else invalid is dropped. */

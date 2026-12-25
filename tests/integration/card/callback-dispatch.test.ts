@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { CardActionEvent } from '@larksuite/channel';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ActiveRuns } from '../../../src/runtime/active-runs.js';
@@ -6,6 +7,7 @@ import { PendingQueue } from '../../../src/bot/pending-queue.js';
 import { CallbackAuth, operatorForAction } from '../../../src/card/callback-auth.js';
 import { CallbackNonceStore } from '../../../src/card/callback-store.js';
 import { handleCardAction } from '../../../src/bot/card-actions.js';
+import { SkillClickLog } from '../../../src/bot/skill-click-log.js';
 import type { Controls } from '../../../src/commands/index.js';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema.js';
 import { SessionStore } from '../../../src/session/store.js';
@@ -114,6 +116,54 @@ describe('signed card callback dispatch', () => {
       '[card-click] {"skill":"antelope:deploy","action":"confirm","plan":"20261029-153554-staging-sea"}',
     );
     expect(queued[0]?.senderId).toBe('ou_clicker');
+  });
+
+  it('records who clicked a skill button, runs the skill hook, and still forwards the click', async () => {
+    const h = await createHarness();
+
+    await h.dispatch(
+      { __skill_cb: 'antelope:release-flow', action: 'cancel', plan: 'v1.0.0-1', id: 'forged', operator: 'ou_other' },
+      { reason_text: '改天再发' },
+      'ou_clicker',
+    );
+    await h.skillClicks.idle();
+
+    const [line] = await clickLines(h);
+    expect(line).toMatchObject({
+      skill: 'antelope:release-flow',
+      action: 'cancel',
+      plan: 'v1.0.0-1',
+      operator: 'ou_clicker',
+      chatId: 'oc_group',
+      form: { reason_text: '改天再发' },
+      allowed: true,
+    });
+    expect(line?.id).not.toBe('forged');
+    expect(h.hookRuns).toEqual([['/bin/hook', 'click', '--id', line?.id]]);
+    expect(h.pending.cancel('oc_group')).toHaveLength(1);
+  });
+
+  it('records a click access control turned away without forwarding it', async () => {
+    const h = await createHarness({ allowedChats: ['oc_elsewhere'] });
+
+    await h.dispatch({ __skill_cb: 'antelope:deploy', action: 'confirm', plan: 'p1' }, undefined, 'ou_outsider');
+    await h.dispatch({ __skill_cb: 'antelope:deploy', action: 'not an id' }, undefined, 'ou_outsider');
+    await h.skillClicks.idle();
+
+    expect(await clickLines(h)).toMatchObject([{ operator: 'ou_outsider', action: 'confirm', allowed: false }]);
+    expect(h.hookRuns).toEqual([]); // no hook configured for this skill
+    expect(h.pending.cancel('oc_group')).toHaveLength(0);
+  });
+
+  it('keeps forwarding clicks when the skill hook fails', async () => {
+    const h = await createHarness({ hookFails: true });
+
+    await h.dispatch({ __skill_cb: 'antelope:release-flow', action: 'notice', plan: 'p1' });
+    await h.dispatch({ __skill_cb: 'antelope:release-flow', action: 'notice', plan: 'p2' });
+    await h.skillClicks.idle();
+
+    expect(h.hookRuns).toHaveLength(2);
+    expect(h.pending.cancel('oc_group')).toHaveLength(2);
   });
 
   it('forwards the form values of a skill card when they are only checkboxes and identifiers', async () => {
@@ -357,6 +407,8 @@ type Harness = {
   controls: Controls;
   pending: PendingQueue;
   auth: CallbackAuth;
+  skillClicks: SkillClickLog;
+  hookRuns: string[][];
   dispatch(
     value: Record<string, unknown>,
     formValue?: Record<string, unknown>,
@@ -373,10 +425,12 @@ async function createHarness(
     callbackAuth?: boolean;
     chatMode?: 'p2p' | 'group' | 'topic';
     stoppers?: string[];
+    allowedChats?: string[];
+    hookFails?: boolean;
   } = {},
 ): Promise<Harness> {
   const access = {
-    allowedChats: ['oc_group'],
+    allowedChats: opts.allowedChats ?? ['oc_group'],
     ...(opts.stoppers ? { stoppers: opts.stoppers } : {}),
   };
   const tmp = await createTmpProfile('callback-dispatch-test-');
@@ -407,6 +461,16 @@ async function createHarness(
     }),
     processId: 'proc-1',
   } satisfies Controls;
+  const hookRuns: string[][] = [];
+  const skillClicks = new SkillClickLog({
+    profileDir: tmp.profile,
+    profile: 'claude',
+    hooks: () => ({ 'antelope:release-flow': ['/bin/hook'] }),
+    run: async (command) => {
+      hookRuns.push(command);
+      if (opts.hookFails) throw new Error('boom');
+    },
+  });
   let nonce = 'nonce-stop';
   const auth = new CallbackAuth({
     keys: [{ version: 1, secret: 'secret-1' }],
@@ -433,6 +497,8 @@ async function createHarness(
     controls,
     pending,
     auth,
+    skillClicks,
+    hookRuns,
     token: (action, overrides = {}) => {
       nonce = overrides.nonce ?? `nonce-${action}`;
       return auth.sign({
@@ -456,10 +522,16 @@ async function createHarness(
         controls,
         pending,
         chatModeCache,
+        skillClicks,
         ...(opts.callbackAuth === false ? {} : { callbackAuth: auth }),
         callbackPolicyFingerprint: 'fp-1',
       }),
   };
+}
+
+async function clickLines(h: Harness): Promise<Array<Record<string, unknown>>> {
+  const text = await readFile(h.skillClicks.path, 'utf8');
+  return text.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
 /** Register a running scope whose run was started by `initiators`. */

@@ -30,6 +30,7 @@ import {
 } from '../agent/prompt';
 import type { AgentAdapter, AgentEvent } from '../agent/types';
 import { handleCardAction } from './card-actions';
+import { SkillClickLog } from './skill-click-log';
 import { CallbackAuth, operatorForAction } from '../card/callback-auth';
 import { CallbackNonceStore } from '../card/callback-store';
 import { CodeSnippetStore } from '../card/code-snippets';
@@ -479,6 +480,16 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const auditLog = deps.appPaths?.auditFile ? new AuditLog(deps.appPaths.auditFile) : undefined;
   await auditLog?.load().catch((err: unknown) => log.warn('audit', 'load-failed', { err: String(err) }));
   controls.audit = auditLog;
+  // Who clicked which skill button (card-clicks.jsonl), for the skill's own checks.
+  const skillClicks = deps.appPaths?.profileDir
+    ? new SkillClickLog({
+        profileDir: deps.appPaths.profileDir,
+        profile: controls.profile,
+        rootDir: dirname(dirname(deps.appPaths.profileDir)),
+        hooks: () => controls.profileConfig.skills?.clickHooks,
+      })
+    : undefined;
+  await skillClicks?.load().catch((err: unknown) => log.warn('cardAction', 'click-log-load-failed', { err: String(err) }));
   let channelRef: LarkChannel | undefined;
   const approvalBroker: ApprovalBroker = new ApprovalBroker({
     notifier: createApprovalNotifier({
@@ -830,6 +841,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         chatModeCache,
         callbackAuth,
         autoResumer,
+        ...(skillClicks ? { skillClicks } : {}),
         callbackPolicyFingerprintForScope: (scope) => activePolicyFingerprints.get(scope),
       }),
     comment: (evt) =>
