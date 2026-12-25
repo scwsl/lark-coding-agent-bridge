@@ -375,7 +375,12 @@ function shellWords(cmd) {
       i = stop;
       continue;
     }
-    if (ch === '\\' && i + 1 < cmd.length && cmd[i + 1] !== '\n') {
+    // A line continuation joins the lines: nothing starts after it.
+    if (ch === '\\' && cmd[i + 1] === '\n') {
+      i++;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmd.length) {
       word ??= { start: i, text: '', first: starts && ((starts = false), true) };
       word.text += cmd[i + 1];
       i++;
@@ -644,6 +649,115 @@ function stripDataHeredocs(cmd) {
   return cmd.replace(HEREDOC, (whole, header) => (isDataSink(header) ? header : whole));
 }
 
+// Names whose value changes how later commands run: never read as plain text.
+const LIVE_VARS = /^(?:PATH|HOME|PWD|OLDPWD|IFS|ENV|CDPATH|SHELL|PAGER|EDITOR|VISUAL|BASH\w*|GIT_\w*|SSH_\w*|LARK\w*|PYTHON\w*|NODE_\w*|DYLD_\w*|LD_\w*)$/;
+
+/**
+ * `N=<dir>; cat $N/a.md` reads `<dir>/a.md`: put a plain path given to a
+ * variable where the variable is used, so the checks see the place that is
+ * really read, not the bare directory in the assignment. Only for a name set
+ * once, to a literal, before its first use, and used as `$N` / `${N}` only.
+ */
+function expandPlainVars(cmd) {
+  let out = cmd;
+  for (const m of cmd.matchAll(/(?:^|[;\n])[ \t]*([A-Za-z_]\w*)=(['"]?)([\w./~-]*\/[\w./~-]*)\2[ \t]*(?=;(?!;)|\n|$)/g)) {
+    const [whole, name, , value] = m;
+    if (LIVE_VARS.test(name)) continue;
+    const names = [...cmd.matchAll(new RegExp(`(?<![\\w])${name}(?![\\w])`, 'g'))].map((x) => x.index);
+    const uses = [...cmd.matchAll(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, 'g'))].map((x) => x.index);
+    const setAt = m.index + whole.indexOf(`${name}=`);
+    if (names.length !== uses.length + 1 || uses.some((at) => at < setAt)) continue;
+    const assignment = whole.slice(whole.indexOf(`${name}=`));
+    out = out
+      .replace(assignment, () => ':')
+      .replace(new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, 'g'), () => value);
+  }
+  return out;
+}
+
+// Text these are given is run.
+const RUNS_TEXT = /(?:^|[\s;|&(])(?:eval|trap|alias|source|ssh|parallel|watch|script|expect)(?=\s|$)|(?:^|[\s;|&(])\.\s|\b(?:ba|z|da|k|c|tc|fi)?sh\s+(?:-\S+\s+)*-[a-zA-Z]*c\b|\benv\s+(?:-\S+\s+)*-S|-exec(?:dir)?\s|[<>]\(/;
+// Commands that take a quoted argument as data.
+const TAKES_DATA = /^(?:echo|printf|jq|cut|sort|uniq|tr|head|tail|curl|grep|egrep|fgrep|rg|kubectl|kbq)$/;
+const SCRIPT_FILE = /\.(?:sh|py|mjs|js)$/;
+
+/** One shell word with the `>` inside its quotes blanked, unless an unescaped `$(…)` runs in them. */
+function quietWord(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const close = ch === "'" ? raw.indexOf("'", i + 1) : ch === '"' ? closingDoubleQuote(raw, i + 1) : -1;
+    if (close === -1) {
+      out += ch;
+      if (ch === '\\') out += raw[++i] ?? '';
+      continue;
+    }
+    const part = raw.slice(i, close + 1);
+    out += ch === '"' && /`|\$\(/.test(part.replace(/\\[\s\S]/g, '')) ? part : part.replace(/>/g, ' ');
+    i = close;
+  }
+  return out;
+}
+
+/**
+ * `cmd` with the `>` of quoted data blanked: in `prodq.sh … "ts > '2026'"` it
+ * compares, it does not redirect. Anything that might run the text — `eval`,
+ * `sh -c`, a `$(…)` in the quotes — leaves the command as it is, and so do
+ * arguments of commands not known to take data (awk's `print > "f"` writes).
+ */
+function quietQuotedRedirects(cmd) {
+  const bodies = [];
+  // A quoted-delimiter heredoc read by an interpreter or a data sink.
+  const line = cmd.replace(HEREDOC, (whole, header) => {
+    const feeds = header.split(/&&|\|\||;|\|/).find((part) => part.includes('<<')) ?? '';
+    const reader = commandWords(feeds)[0] ?? '';
+    if (!isDataSink(header) && !INTERPRETERS.test(base(reader))) return whole;
+    if (runsOutput(header)) return whole;
+    bodies.push(whole.slice(header.length).replace(/>/g, ' '));
+    return `${header}\u0000${bodies.length - 1}\u0000`;
+  });
+  const restore = (text) => text.replace(/\u0000(\d+)\u0000/g, (_, n) => bodies[Number(n)]);
+  // A comment does not continue on the next line, whatever it ends with.
+  if (RUNS_TEXT.test(line) || runsOutput(line) || /(?:^|\s)#[^\n]*\\\n/.test(line)) return restore(line);
+  const functions = new Set([...line.matchAll(/(?:^|[;\n{]|&&)\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/g)].map((m) => m[1]));
+  const words = shellWords(line);
+  let out = line;
+  for (let i = 0; i < words.length; i++) {
+    if (!words[i].first) continue;
+    let stop = i + 1;
+    while (stop < words.length && !words[stop].first) stop++;
+    let j = i;
+    const quiet = [];
+    while (j < stop && (/^[A-Za-z_]\w*=/.test(words[j].text) || COMMAND_PREFIX.has(words[j].text))) quiet.push(words[j++]);
+    if (words[j]?.text === 'timeout') {
+      j++;
+      while (j < stop && /^(?:-\S+|[\d.]+[smhd]?)$/.test(words[j].text)) j++;
+    }
+    const verb = base(words[j]?.text);
+    const args = words.slice(j + 1, stop);
+    const script = args.find((w) => !w.text.startsWith('-'))?.text ?? '';
+    const takesData =
+      TAKES_DATA.test(verb) ||
+      functions.has(verb) ||
+      SCRIPT_FILE.test(verb) ||
+      ((SHELLS.has(verb) || INTERPRETERS.test(verb)) && SCRIPT_FILE.test(script));
+    if (takesData) quiet.push(...args);
+    for (const w of quiet) {
+      out = out.slice(0, w.start) + quietWord(line.slice(w.start, w.end)) + out.slice(w.end);
+    }
+  }
+  return restore(out);
+}
+
+// Prose files: nothing in them runs unless a later command runs the file, and
+// then its text is checked as a script.
+const PROSE_TARGET = /(?:>{1,2}\s*|\btee\s+(?:-a\s+)?)(['"]?)[^\s'"<>;|&]+\.(?:md|txt|html)\1(?=\s|$)/;
+
+/** `cmd` without the bodies of `cat > notes.md <<'EOF' … EOF`. */
+function stripProseHeredocs(cmd) {
+  return cmd.replace(HEREDOC, (whole, header) => (isDataSink(header) && PROSE_TARGET.test(header) ? header : whole));
+}
+
 const SEGMENTS = /&&|\|\||;|\||\n/;
 
 /** A refusal: why, and optionally how to do the same read the open way. */
@@ -679,12 +793,34 @@ function notesHint(text, cfg) {
   );
 }
 
+/** What in the command was refused, so a read can be told from a write. */
+function deniedHint(hit, cfg) {
+  if (cfg.refusal) return undefined;
+  const text = hit.replace(/\s+/g, ' ').trim();
+  // Whole-command rules match everything: naming that tells nothing.
+  if (!text || text.length > 200) return undefined;
+  return (
+    `命中的内容是「${text.slice(-80)}」。只读查询对所有人开放：如果这一步本来就只是查询，去掉这部分、` +
+    '按技能文档里的只读写法（SELECT / SHOW TABLES / DESCRIBE）重新执行即可，不用请主人放行；' +
+    '如果确实是写操作或下发、发布，停止这一步，并告诉用户这部分仅限主人本人。'
+  );
+}
+
+/** For a write refused only because the shell stands in a skill directory. */
+function insideHint(cfg) {
+  if (cfg.refusal) return undefined;
+  return (
+    '如果这一步只是查询，不要先 cd 进这个目录：用脚本的完整路径执行，输出写到 /tmp 或工作目录，照这个写法重新执行即可；' +
+    '如果确实要改这里的文件，停止这一步，并告诉用户这部分仅限主人本人。'
+  );
+}
+
 /** A refusal for a segment that touches an owner-only area, or null. */
 function fencedArea(segment, here, cfg) {
   const trimmed = segment.trim();
   // `cd <read-only> && touch x` writes there without naming it again.
   const fence = writeFence(here, cfg);
-  if (fence && writesFromInside(trimmed, here, fence, cfg.home)) return deny(`这条命令会改动 ${fence.path}`);
+  if (fence && writesFromInside(trimmed, here, fence, cfg.home)) return deny(`这条命令会改动 ${fence.path}`, insideHint(cfg));
   for (const rule of cfg.rules ?? []) {
     const named = mentioned(segment, rule);
     if (named === null) continue;
@@ -757,14 +893,18 @@ function decideBash(command, cfg, cwd, depth = 0) {
   }
   // What a search looks for is text: `git grep "INSERT INTO t"` and
   // `grep -r "kubectl delete" docs` run neither.
-  const blanked = blankSearchPatterns(full);
+  // Where the Write tool's content is held to the same rules (restricted
+  // chats), prose in a heredoc is too.
+  const told = (cfg.deniedContent ?? []).length > 0 ? full : stripProseHeredocs(full);
+  const blanked = blankSearchPatterns(told);
   const searched = runsOutput(blanked) ? full : blanked;
-  const bare = unquoted(searched);
+  const forms = [searched, unquoted(searched), expandPlainVars(searched)];
   for (const re of cfg.deniedCommands ?? []) {
     const rule = new RegExp(re);
-    if (rule.test(searched) || rule.test(bare)) return deny('这条命令属于仅限主人的操作');
+    const hit = forms.map((form) => rule.exec(form)).find(Boolean);
+    if (hit) return deny('这条命令属于仅限主人的操作', deniedHint(hit[0], cfg));
   }
-  const cmd = blankSearchPatterns(stripDataHeredocs(full));
+  const cmd = quietQuotedRedirects(blankSearchPatterns(stripDataHeredocs(expandPlainVars(full))));
   const segments = cmd.split(SEGMENTS).filter((s) => s.trim());
   // Owner-only areas first, wherever they come in the command.
   const fencedRefusal = walkSegments(segments, cwd, (segment, here) => {
