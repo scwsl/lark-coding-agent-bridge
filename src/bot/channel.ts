@@ -60,6 +60,7 @@ import {
   getAgentStopGraceMs,
   getCotMessages,
   getCronMaxConcurrentJobs,
+  getDream,
   getMaxConcurrentRuns,
   getMessageReplyMode,
   getLongRunNoticeMs,
@@ -181,6 +182,7 @@ import { syncKnowledge } from '../knowledge/sync';
 import { KnowledgeStore } from '../knowledge/store';
 import { Scheduler } from '../scheduler/scheduler';
 import { DreamService } from '../dream/service';
+import { DreamCrashGuard, dreamSuspendedNotice, type DreamSuspension } from '../dream/crash-guard';
 import { JobStore } from '../scheduler/store';
 import { commandSessionCatalogIdentity } from './session-catalog-identity';
 import { startKeepalive } from './keepalive';
@@ -967,8 +969,15 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // 自动整理 on, when its gates pass — never while the profile has anything
   // else to do. Notes the conversations the catalog records while the switch
   // is on, so a later run can still read the ones a newer conversation replaced.
+  // Held off when the bridge kept dying with it on (crash-guard.ts).
   let dream: DreamService | undefined;
-  if (knowledge && deps.appPaths?.profileDir) {
+  let dreamSuspended: DreamSuspension | undefined;
+  const dreamGuard = deps.appPaths?.profileDir
+    ? new DreamCrashGuard(join(deps.appPaths.profileDir, 'dream-guard.json'))
+    : undefined;
+  if (knowledge && getDream(controls.cfg)) dreamSuspended = await dreamGuard?.begin();
+  controls.dreamSuspended = dreamSuspended;
+  if (knowledge && deps.appPaths?.profileDir && !dreamSuspended) {
     const notDream = (scope: string) => !scope.startsWith('dream:');
     dream = new DreamService({
       profile: controls.profile,
@@ -1017,6 +1026,15 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   });
   await ownerRefresh.start();
   notifyCorruptStateFiles(channel, controls.botOwnerId, [sessions.takeLoadProblem(), workspaces.takeLoadProblem()]);
+  if (dreamSuspended && !dreamSuspended.notified && controls.botOwnerId) {
+    fireAndForget(
+      channel
+        .send(controls.botOwnerId, { markdown: dreamSuspendedNotice(dreamSuspended) })
+        .then(() => dreamGuard?.markNotified()),
+      'dream',
+      { step: 'suspended-notice' },
+    );
+  }
   const knownChatsRefresh = startKnownChatsRefreshTimer(channel, controls);
 
   const identity = channel.botIdentity;
@@ -1093,6 +1111,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     channel,
     disconnect: async () => {
       activeRuns.pauseNewRuns('bridge-disconnect');
+      await dreamGuard?.close();
       await worktreeCleanup?.stop();
       await windowStagger?.stop();
       // Side by side: each gives its in-flight git a few seconds at most.

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { profileAppPaths } from '../config/config-ops';
+import { dreamSuspendedNotice } from '../dream/crash-guard';
 import { composeDreamStatus, type DreamStatusView } from '../dream/service';
 import { DreamStateStore, type DreamRun } from '../dream/state';
 import { KnowledgeStore } from '../knowledge/store';
@@ -73,6 +74,8 @@ export async function mutateDream(target: ProfileTarget, body: unknown): Promise
   const action = (body as { action?: unknown } | undefined)?.action;
   const service = target.live ? target.controls?.dream : undefined;
   if (!service) {
+    const suspended = target.live ? target.controls?.dreamSuspended : undefined;
+    if (suspended) throw new ApiError(409, dreamSuspendedNotice(suspended));
     throw new ApiError(409, '这个 profile 不由控制台托管：请在飞书里私聊 bot 发送 /practice run');
   }
   let message: string;

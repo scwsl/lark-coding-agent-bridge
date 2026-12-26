@@ -12,6 +12,7 @@ import type { CodeSnippetStore } from '../card/code-snippets';
 import type { ProfileConfig } from '../config/profile-schema';
 import type { AppConfig } from '../config/schema';
 import type { DreamService } from '../dream/service';
+import type { DreamSuspension } from '../dream/crash-guard';
 import type { KnowledgeAutoSync } from '../knowledge/auto-sync';
 import type { SkillLibraries } from '../knowledge/libraries';
 import type { KnowledgeStore } from '../knowledge/store';
@@ -85,6 +86,8 @@ export interface Controls {
   modelPins?: ModelPinStore;
   /** 课堂精练 backing `/practice` and the console's dream panel. Late-bound by startChannel. */
   dream?: DreamService;
+  /** Set while 课堂精练 is held off because the bridge kept dying with it on. Late-bound by startChannel. */
+  dreamSuspended?: DreamSuspension;
 }
 
 export interface CommandContext {

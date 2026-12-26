@@ -5,6 +5,7 @@ import {
   formatDreamRun,
   formatDreamStatus,
 } from '../../dream/format';
+import { dreamSuspendedNotice } from '../../dream/crash-guard';
 import type { CommandContext } from '../types';
 import { reply } from '../shared';
 
@@ -20,7 +21,8 @@ export async function handleDream(args: string, ctx: CommandContext): Promise<vo
   }
   const dream = ctx.controls.dream;
   if (!dream) {
-    await reply(ctx, '当前 bridge 没有启用课堂精练（缺少 profile 数据目录或知识库）。');
+    const { dreamSuspended } = ctx.controls;
+    await reply(ctx, dreamSuspended ? dreamSuspendedNotice(dreamSuspended) : '当前 bridge 没有启用课堂精练（缺少 profile 数据目录或知识库）。');
     return;
   }
   const [sub = '', ...rest] = args.trim().split(/\s+/);

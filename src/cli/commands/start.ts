@@ -60,6 +60,7 @@ import { SessionCatalog } from '../../session/catalog';
 import { WorkspaceStore } from '../../workspace/store';
 import { join } from 'node:path';
 import { crashExitHandler } from '../crash-exit';
+import { noteProcessCrash } from '../../dream/crash-guard';
 import { installChildLedger } from '../../platform/child-ledger';
 import { reapOrphanAgentChildren } from '../../runtime/reap-agent-children';
 
@@ -86,6 +87,7 @@ process.on(
   'uncaughtException',
   crashExitHandler({
     record: (err) => {
+      noteProcessCrash();
       log.fail('process', err, { kind: 'uncaughtException', action: 'exit' });
       reportError(err, { kind: 'uncaughtException' });
     },
