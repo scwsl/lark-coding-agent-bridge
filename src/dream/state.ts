@@ -124,6 +124,15 @@ const MAX_SESSIONS = 1000;
 const MAX_RUNS = 30;
 const MAX_PUBLISHED = 5000;
 
+/** A conversation the bridge ran a turn in. */
+export interface DreamSessionNote {
+  agentId: AgentKind;
+  handle: string;
+  scopeId: string;
+  cwd: string;
+  at: number;
+}
+
 export class DreamStateStore {
   private data: DreamStateData = { version: 1, sessions: {}, runs: [], published: [] };
   private readonly file: JsonFile;
@@ -269,26 +278,44 @@ export class DreamStateStore {
   }
 
   /** Record that the bridge ran a turn in this conversation. */
-  noteSession(input: { agentId: AgentKind; handle: string; scopeId: string; cwd: string; at: number }): void {
+  noteSession(input: DreamSessionNote): void {
+    this.noteSessions([input]);
+  }
+
+  /** {@link noteSession} for many conversations (the whole catalog), saved once. */
+  noteSessions(inputs: readonly DreamSessionNote[]): void {
+    let changed = false;
+    // Latest first: past the cap, a conversation older than all those kept is
+    // skipped rather than added and pruned again on every pass.
+    for (const input of [...inputs].sort((a, b) => b.at - a.at)) if (this.recordSession(input)) changed = true;
+    if (!changed) return;
+    this.prune();
+    this.schedulePersist();
+  }
+
+  /** Returns whether anything changed. */
+  private recordSession(input: DreamSessionNote): boolean {
     const key = sessionKey(input.agentId, input.handle);
     const existing = this.data.sessions[key];
     if (existing) {
-      if (existing.lastSeenAt >= input.at && existing.cwd === input.cwd) return;
-      this.data.sessions[key] = { ...existing, lastSeenAt: Math.max(existing.lastSeenAt, input.at), cwd: input.cwd };
-    } else {
-      this.data.sessions[key] = {
-        key,
-        agentId: input.agentId,
-        handle: input.handle,
-        scopeId: input.scopeId,
-        cwd: input.cwd,
-        firstSeenAt: input.at,
-        lastSeenAt: input.at,
-        consumed: 0,
-      };
-      this.prune();
+      // The catalog can hold one conversation under two directories: the latest one stands.
+      if (existing.lastSeenAt > input.at || (existing.lastSeenAt === input.at && existing.cwd === input.cwd)) return false;
+      this.data.sessions[key] = { ...existing, lastSeenAt: input.at, cwd: input.cwd };
+      return true;
     }
-    this.schedulePersist();
+    const kept = Object.values(this.data.sessions);
+    if (kept.length >= MAX_SESSIONS && kept.every((record) => record.lastSeenAt >= input.at)) return false;
+    this.data.sessions[key] = {
+      key,
+      agentId: input.agentId,
+      handle: input.handle,
+      scopeId: input.scopeId,
+      cwd: input.cwd,
+      firstSeenAt: input.at,
+      lastSeenAt: input.at,
+      consumed: 0,
+    };
+    return true;
   }
 
   /** Move a conversation's cursor: everything up to `consumed` is in a draft. */

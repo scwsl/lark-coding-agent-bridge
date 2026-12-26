@@ -97,7 +97,7 @@ import {
 } from './schedule';
 import { excludedTerm } from './exclude';
 import { selectDreamInputs, type DreamScopeInput } from './select';
-import { DreamStateStore, sessionKey, type DreamRun, type DreamSessionRecord, type DreamTarget } from './state';
+import { DreamStateStore, sessionKey, type DreamRun, type DreamSessionNote, type DreamSessionRecord, type DreamTarget } from './state';
 
 /**
  * 课堂精练: the bridge reads the conversations it ran since last time, has the
@@ -1780,14 +1780,13 @@ export class DreamService {
   }
 
   private noteCatalog(): void {
-    for (const entry of this.deps.sessionCatalog?.entries() ?? []) this.noteEntry(entry, entry.updatedAt);
+    const notes = (this.deps.sessionCatalog?.entries() ?? []).flatMap((entry) => sessionNote(entry, entry.updatedAt) ?? []);
+    this.state.noteSessions(notes);
   }
 
   private noteEntry(entry: SessionCatalogEntry, at: number): void {
-    if (!isAgentKind(entry.agentId)) return;
-    const handle = entry[agentDescriptor(entry.agentId).sessionHandle];
-    if (!handle) return;
-    this.state.noteSession({ agentId: entry.agentId, handle, scopeId: entry.scopeId, cwd: entry.cwdRealpath, at });
+    const note = sessionNote(entry, at);
+    if (note) this.state.noteSession(note);
   }
 
   /** Keep the checkouts of the latest runs and of drafts still waiting for a retry. */
@@ -1827,6 +1826,12 @@ function scaleBudget(settings: DreamSettings, budget: number): DreamSettings {
     maxInputChars: Math.max(1_000, Math.floor(settings.maxInputChars * budget)),
     maxRunMinutes: Math.max(1, Math.floor(settings.maxRunMinutes * budget)),
   };
+}
+
+function sessionNote(entry: SessionCatalogEntry, at: number): DreamSessionNote | undefined {
+  if (!isAgentKind(entry.agentId)) return undefined;
+  const handle = entry[agentDescriptor(entry.agentId).sessionHandle];
+  return handle ? { agentId: entry.agentId, handle, scopeId: entry.scopeId, cwd: entry.cwdRealpath, at } : undefined;
 }
 
 /**

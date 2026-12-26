@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DreamStateStore, type DreamRun } from '../../../src/dream/state.js';
+import { JsonFile } from '../../../src/platform/json-file.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -39,6 +40,45 @@ describe('DreamStateStore', () => {
     expect(again.session('claude:h1')).toMatchObject({ firstSeenAt: 10, lastSeenAt: 20, consumed: 3, consumedHash: 'abc', consumedAt: 30 });
     expect(again.run('r1')).toMatchObject({ status: 'running', targets: [{ phase: 'pr-created', prUrl: 'u' }] });
     expect(again.isPublished('y')).toBe(true);
+  });
+
+  it('notes a catalog larger than the cap in one save, and saves nothing when noted again', async () => {
+    const path = await file();
+    const store = new DreamStateStore(path);
+    await store.load();
+    const write = vi.spyOn(JsonFile.prototype, 'write');
+    try {
+      const catalog = Array.from({ length: 1500 }, (_, i) => ({ agentId: 'claude' as const, handle: `h${i}`, scopeId: 'oc_1', cwd: '/w', at: 10_000 - i }));
+      store.noteSessions(catalog);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(store.sessions()).toHaveLength(1000);
+      expect(store.session('claude:h999')).toBeDefined();
+      expect(store.session('claude:h1000')).toBeUndefined();
+
+      store.noteSessions(catalog);
+      expect(write).toHaveBeenCalledTimes(1);
+
+      store.noteSession({ agentId: 'claude', handle: 'new', scopeId: 'oc_1', cwd: '/w', at: 20_000 });
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(store.session('claude:new')).toBeDefined();
+      expect(store.session('claude:h999')).toBeUndefined();
+    } finally {
+      write.mockRestore();
+    }
+    await store.flush();
+  });
+
+  it('keeps the latest directory of a conversation the catalog lists twice', async () => {
+    const store = new DreamStateStore(await file());
+    await store.load();
+    const twice = [
+      { agentId: 'claude' as const, handle: 'h1', scopeId: 'oc_1', cwd: '/new', at: 20 },
+      { agentId: 'claude' as const, handle: 'h1', scopeId: 'oc_1', cwd: '/old', at: 10 },
+    ];
+    store.noteSessions(twice);
+    store.noteSessions([...twice].reverse());
+    expect(store.session('claude:h1')).toMatchObject({ cwd: '/new', lastSeenAt: 20 });
+    await store.flush();
   });
 
   it('closes a run cut off by a restart as failed, unless loaded read-only', async () => {

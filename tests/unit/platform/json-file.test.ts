@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as atomicWrite from '../../../src/platform/atomic-write';
 import { JsonFile } from '../../../src/platform/json-file';
+
+vi.mock('../../../src/platform/atomic-write', { spy: true });
 
 describe('JsonFile', () => {
   let dir: string;
@@ -44,6 +47,27 @@ describe('JsonFile', () => {
     for (let i = 0; i < 20; i++) f.write(JSON.stringify({ i }));
     await f.flush();
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ i: 19 });
+  });
+
+  it('keeps only the latest text waiting while a write is under way', async () => {
+    const path = join(dir, 'a.json');
+    const f = make(path);
+    let landed = 0;
+    const spy = vi.spyOn(atomicWrite, 'writeFileAtomic').mockImplementation(async (target, data) => {
+      landed++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await writeFile(target, data);
+    });
+    try {
+      f.write('{"n":0}');
+      await new Promise((resolve) => setTimeout(resolve, 1)); // the first write is under way
+      for (let i = 1; i <= 500; i++) f.write(JSON.stringify({ n: i }));
+      await f.flush();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(landed).toBeLessThanOrEqual(2);
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ n: 500 });
   });
 
   it('writes with the requested mode (0600 by default)', async () => {

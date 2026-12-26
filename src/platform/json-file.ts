@@ -27,13 +27,17 @@ export interface JsonFileOptions {
 /**
  * The persistence half every JSON state store repeats: read-and-parse on load
  * (a missing file is simply "no state yet"), and a single write chain so
- * writes land in the order they were queued, each one atomic.
+ * writes land in the order they were queued, each one atomic. Every write is
+ * the whole file, so only the latest text waits while one is under way: a
+ * burst of saves holds one copy in memory, not one per save.
  *
  * Stores keep their own in-memory shape, validation and log events; this only
  * owns the file. Passing no path makes it memory-only (every call is a no-op).
  */
 export class JsonFile {
   private saving: Promise<void> = Promise.resolve();
+  /** The text the queued write will take; set exactly while one is queued and not yet started. */
+  private waiting: string | undefined;
 
   constructor(
     readonly path: string | undefined,
@@ -58,16 +62,23 @@ export class JsonFile {
     }
   }
 
-  /** Queue `text` to be written after every earlier write. */
+  /** Queue `text` to be written after the write under way, in place of any text still waiting. */
   write(text: string): void {
     const path = this.path;
     if (!path) return;
+    const queued = this.waiting !== undefined;
+    this.waiting = text;
+    if (queued) return;
     this.saving = this.saving
-      .then(() => writeFileAtomic(path, text, this.opts.mode === undefined ? {} : { mode: this.opts.mode }))
+      .then(() => {
+        const latest = this.waiting ?? text;
+        this.waiting = undefined;
+        return writeFileAtomic(path, latest, this.opts.mode === undefined ? {} : { mode: this.opts.mode });
+      })
       .catch((err: unknown) => this.opts.onPersistError(err));
   }
 
-  /** Resolves once every write queued so far has landed. */
+  /** Resolves once everything written so far, or a later text in its place, has landed. */
   flush(): Promise<void> {
     return this.saving;
   }
