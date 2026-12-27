@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutoResumer, type PendingResume } from '../../../src/bot/auto-resume';
-import { interruptedResumeFor } from '../../../src/bot/channel';
+import { autoResumeMessage, interruptedResumeFor } from '../../../src/bot/channel';
+import { humanRequesters, senderTypeOf } from '../../../src/bot/prompt-build';
 import { MAX_INTERRUPT_RESUMES } from '../../../src/bot/task-ledger';
 import type { RunRecord } from '../../../src/runtime/run-registry';
 
@@ -15,7 +16,7 @@ function record(over: Partial<RunRecord> = {}): RunRecord {
     promptPreview: '查一下',
     startedAt: 0,
     ownerPid: 1,
-    resumeAs: { senderId: 'ou_a', chatType: 'group' },
+    resumeAs: { senderId: 'ou_a', senderType: 'user', chatType: 'group' },
     ...over,
   };
 }
@@ -63,5 +64,24 @@ describe('a task the bridge keeps dying under', () => {
     await resumer.tick();
     expect(resumer.crashesOf(SCOPE, true)).toBe(3);
     expect(resumer.crashesOf(SCOPE, false)).toBe(0);
+  });
+});
+
+describe('a resumed run still knows who started it', () => {
+  it('a person is @-ed when it ends', () => {
+    const msg = autoResumeMessage(interruptedResumeFor(record(), 'restart')!);
+    expect(humanRequesters([msg])).toEqual([{ openId: 'ou_a' }]);
+  });
+
+  it('a bot stays a bot, for the bot limits', () => {
+    const rec = record({ resumeAs: { senderId: 'ou_b', senderType: 'bot', chatType: 'group' } });
+    const msg = autoResumeMessage(interruptedResumeFor(rec, 'shutdown')!);
+    expect(senderTypeOf(msg)).toBe('bot');
+    expect(humanRequesters([msg])).toEqual([]);
+  });
+
+  it('records from before the type was kept resume as before', () => {
+    const rec = record({ resumeAs: { senderId: 'ou_a', chatType: 'group' } });
+    expect(senderTypeOf(autoResumeMessage(interruptedResumeFor(rec, 'restart')!))).toBeUndefined();
   });
 });

@@ -49,6 +49,8 @@ export interface PendingResume {
   /** Who started the paused task; the resume runs on their behalf. */
   senderId: string;
   senderName?: string;
+  /** Person or bot: who to @ when it ends, and whether the bot limits apply. */
+  senderType?: 'user' | 'bot';
   /** The message the paused run replied to — the new card replies to it too. */
   originMessageId: string;
   /** The paused card, to note on it that the task went on. */

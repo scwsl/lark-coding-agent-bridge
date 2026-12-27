@@ -2735,6 +2735,7 @@ async function submitBatchRun(
   // leaves a trace the next process can act on.
   const resumedRun = batch.some((m) => m.rawContentType === AUTO_RESUME_CONTENT_TYPE);
   const crashes = autoResumer?.crashesOf(scope, resumedRun) ?? 0;
+  const starterType = senderTypeOf(lastMsg);
   const chatName = mode === 'p2p' ? undefined : controls.knownChats?.find(c => c.id === chatId)?.name;
   runs?.start({
     runId: execution.runId,
@@ -2753,6 +2754,7 @@ async function submitBatchRun(
     resumeAs: {
       senderId: lastMsg.senderId,
       ...(lastMsg.senderName ? { senderName: lastMsg.senderName } : {}),
+      ...(starterType ? { senderType: starterType } : {}),
       chatType: resumeChatType(lastMsg, mode),
       locale: detectLocale(batch.map((m) => m.content)),
     },
@@ -3557,6 +3559,7 @@ async function runTakenBatch(
     return;
   }
   taken.handedOver = true;
+  const starterType = senderTypeOf(lastMsg);
   const {
     sendOpts,
     separateFinalReply,
@@ -3663,6 +3666,7 @@ async function runTakenBatch(
           ...(threadId ? { threadId } : {}),
           senderId: lastMsg.senderId,
           ...(lastMsg.senderName ? { senderName: lastMsg.senderName } : {}),
+          ...(starterType ? { senderType: starterType } : {}),
           originMessageId: lastMsg.messageId,
           ...(run.pausedCard ? { cardMessageId: run.pausedCard.messageId, card: run.pausedCard.card } : {}),
           resumeAt: resumeAtFor(run.runLimit),
@@ -3701,6 +3705,7 @@ async function runTakenBatch(
             ...(threadId ? { threadId } : {}),
             senderId: lastMsg.senderId,
             ...(lastMsg.senderName ? { senderName: lastMsg.senderName } : {}),
+            ...(starterType ? { senderType: starterType } : {}),
             originMessageId: lastMsg.messageId,
             resumeAt,
             locale,
@@ -3829,6 +3834,7 @@ export function interruptedResumeFor(
     ...(rec.threadId ? { threadId: rec.threadId } : {}),
     senderId: rec.resumeAs.senderId,
     ...(rec.resumeAs.senderName ? { senderName: rec.resumeAs.senderName } : {}),
+    ...(rec.resumeAs.senderType ? { senderType: rec.resumeAs.senderType } : {}),
     originMessageId: rec.originMessageId,
     resumeAt: now + INTERRUPT_RESUME_DELAY_MS,
     ...(rec.resumeAs.locale ? { locale: rec.resumeAs.locale } : {}),
@@ -3870,6 +3876,7 @@ export function autoResumeMessage(resume: PendingResume): NormalizedMessage {
     ...(resume.senderName ? { senderName: resume.senderName } : {}),
     content: resumePromptFor(resume),
     rawContentType: AUTO_RESUME_CONTENT_TYPE,
+    ...(resume.senderType ? { raw: { sender: { sender_type: resume.senderType } } } : {}),
     resources: [],
     mentions: [],
     mentionAll: false,

@@ -33,7 +33,7 @@ export interface RunRecord {
   /** Dual host: the machine that pid belongs to. A record of the other machine is an orphan here. */
   host?: string;
   /** Who the run is resumed for after a restart; access is re-checked then. */
-  resumeAs?: { senderId: string; senderName?: string; chatType: 'p2p' | 'group' | 'topic'; locale?: 'zh' | 'en' };
+  resumeAs?: { senderId: string; senderName?: string; senderType?: 'user' | 'bot'; chatType: 'p2p' | 'group' | 'topic'; locale?: 'zh' | 'en' };
   /** The task ledger the agent announced (see the system prompt), once it did. */
   ledger?: string;
   /** Times the bridge died under this task before this run; absent when none. */
