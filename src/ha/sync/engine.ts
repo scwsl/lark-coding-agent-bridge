@@ -296,12 +296,12 @@ export class SyncEngine {
       else (this.isOld(work) ? old : recent).push(work);
     }
     await this.save(this.files);
-    this.old = newestFirst(old);
+    this.old = inOrder(old);
     let failed = 0;
     const run = async (batch: Work[]) => (failed += await this.carryOut(batch));
     for (const work of recent.filter(({ step }) => step === 'merge')) await run([work]);
     // A merge may have turned one into a copy.
-    const wanted = newestFirst(recent.map((work) => this.again(work)).filter((work) => work !== undefined));
+    const wanted = inOrder(recent.map((work) => this.again(work)).filter((work) => work !== undefined));
     const copies = (steps: readonly Step[]) => batches(wanted.filter(({ step }) => steps.includes(step)));
     await Promise.all([
       only === 'push' ? undefined : inTurn(copies(['pull', 'drop-here']), run),
@@ -619,10 +619,11 @@ async function sameContent(here: SyncSide, there: SyncSide, path: string, bytes?
 }
 
 const changedAt = ({ both, path }: Work): number => Math.max(both.here.get(path)?.[1] ?? 0, both.there.get(path)?.[1] ?? 0);
-const newestFirst = (list: Work[]): Work[] =>
+/** What the other machine cannot do without, then the newest. */
+const inOrder = (list: Work[]): Work[] =>
   list
-    .map((work) => ({ work, at: changedAt(work) }))
-    .sort((a, b) => b.at - a.at)
+    .map((work) => ({ work, vital: work.both.tree.vital ? 1 : 0, at: changedAt(work) }))
+    .sort((a, b) => b.vital - a.vital || b.at - a.at)
     .map(({ work }) => work);
 
 /** Neighbours with the same step, up to a size worth one request. */

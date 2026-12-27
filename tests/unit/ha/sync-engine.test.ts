@@ -353,6 +353,20 @@ describe('files that either machine may change', () => {
     expect(await engine.round()).toBe(true);
     expect(get('B', 'notes/hook')).toBe('from last year');
   });
+
+  it('sends that first, whatever else has changed since', async () => {
+    const sent: string[] = [];
+    const { make } = await setup();
+    const here = new LocalSide(join(root, 'A'), () => true);
+    closing.push(() => here.close());
+    const give = here.give.bind(here);
+    here.give = (wanted) => (sent.push(...wanted.map(({ path }) => path)), give(wanted));
+    const engine = make({ here, trees: [{ name: 'talks', path: 'talks' }, { name: 'notes', path: 'notes', vital: true }] });
+    put('A', 'notes/hook', 'from last year', Date.now() - 400 * 86_400_000);
+    put('A', 'talks/today', 'from today');
+    expect(await engine.round()).toBe(true);
+    expect(sent).toEqual(['notes/hook', 'talks/today']);
+  });
 });
 
 describe('whatever happens', () => {
