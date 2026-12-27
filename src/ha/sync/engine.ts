@@ -150,6 +150,10 @@ export class SyncEngine {
   private problem: string | undefined;
   private stopped = false;
   private readonly timers = new Set<NodeJS.Timeout>();
+  /** For every look under way, the files settled since it began (`look`). */
+  private readonly looks = new Set<Set<string>>();
+  /** Looks at the files, one after the other: an answer must not be overtaken by a later one. */
+  private readonly fileLooks = new Serial();
 
   constructor(private readonly deps: SyncDeps) {
     this.every = { ...DEFAULT_INTERVALS, ...deps.intervals };
@@ -222,6 +226,34 @@ export class SyncEngine {
     } finally {
       clearTimeout(timer);
       files.catch(() => {});
+    }
+  }
+
+  /**
+   * These before everything else, on the connection that never carries much:
+   * what a run on the other machine starts from, and what it leaves. Relative
+   * to home; a directory stands for all that is in it. Rejects when not all
+   * of it got there in time.
+   */
+  async hurry(way: 'push' | 'pull', paths: readonly string[], withinMs: number): Promise<void> {
+    const { there } = this.deps;
+    const asked = (path: string): boolean => paths.includes(path) || isBelow(path, paths);
+    const trees = this.files.filter(({ tree: { path } }) => asked(path) || paths.some((wanted) => isBelow(wanted, [path])));
+    const steps: readonly Step[] = way === 'push' ? ['push', 'drop-there'] : ['pull', 'drop-here'];
+    const until = this.now() + withinMs;
+    for (;;) {
+      await this.fileLooks.run(() => this.look(trees, there, true));
+      const wanted = () => [...this.work(trees, 'both')].filter((work) => asked(pathOf(work)));
+      const free = (work: Work): boolean => !this.busy.has(pathOf(work));
+      for (const work of wanted()) if (work.step === 'merge' && free(work)) await this.carryOut([work], there);
+      const copies = wanted().filter(({ step }) => steps.includes(step));
+      let left = copies.length - copies.filter(free).length;
+      for (const batch of batches(copies.filter(free))) left += await this.carryOut(batch, there);
+      await this.save(trees);
+      if (left === 0) return;
+      // Written to, or on its way with the rest, just now.
+      if (this.stopped || this.now() + 500 > until) throw new Error(`${left} of ${copies.length} files not copied (${way})`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
 
@@ -314,7 +346,7 @@ export class SyncEngine {
   private async filePass(full = false, only?: 'push' | 'pull'): Promise<boolean> {
     const there = this.deps.thereForFiles ?? this.deps.there;
     const startedAt = this.now();
-    const open = await this.look(this.files, there, full);
+    const open = await this.fileLooks.run(() => this.look(this.files, there, full));
     const readable = this.files.filter(({ problem }) => !problem);
     for (const both of readable) this.distrust(both);
     const recent: Work[] = [];
@@ -402,11 +434,11 @@ export class SyncEngine {
   }
 
   /** All of one step. Returns how many did not work out; rejects when the other side is out of reach. */
-  private async carryOut(batch: Work[]): Promise<number> {
+  private async carryOut(batch: Work[], there = this.deps.thereForFiles ?? this.deps.there): Promise<number> {
     const paths = batch.map(pathOf);
     for (const path of paths) this.busy.add(path);
     try {
-      return await this.carryOutOne(batch, paths);
+      return await this.carryOutOne(batch, paths, there);
     } catch (err) {
       // Changed or taken into use just now: looked at again next time.
       if (err instanceof RefusedError) return batch.length;
@@ -420,12 +452,12 @@ export class SyncEngine {
     }
     // One of them is the reason, and the others are not to wait for it.
     let failed = 0;
-    for (const work of batch) failed += await this.carryOut([work]);
+    for (const work of batch) failed += await this.carryOut([work], there);
     return failed;
   }
 
-  private async carryOutOne(batch: Work[], paths: string[]): Promise<number> {
-    const { here, there: direct, thereForFiles: there = direct } = this.deps;
+  private async carryOutOne(batch: Work[], paths: string[], there: SyncSide): Promise<number> {
+    const { here } = this.deps;
     switch (batch[0]!.step) {
       case 'push':
         return this.copy(batch, here, there);
@@ -528,7 +560,11 @@ export class SyncEngine {
     const ask = (since: (both: Both) => string | undefined) =>
       trees.map((both) => ({ spec: both.spec, ...(since(both) ? { since: since(both) } : {}), ...(full ? { full } : {}) }));
     const lookedAt = this.now();
-    const [ours, theirs] = await Promise.all([this.deps.here.look(ask((b) => b.sinceHere)), there.look(ask((b) => b.sinceThere))]);
+    const settled = new Set<string>();
+    this.looks.add(settled);
+    const [ours, theirs] = await Promise.all([this.deps.here.look(ask((b) => b.sinceHere)), there.look(ask((b) => b.sinceThere))]).finally(() =>
+      this.looks.delete(settled),
+    );
     trees.forEach((both, i) => {
       const [mine, other] = [ours.trees[i]!, theirs.trees[i]!];
       const unread = 'error' in mine || 'error' in other ? both.unread : [...new Set([...(mine.unread ?? []), ...(other.unread ?? [])])];
@@ -548,8 +584,9 @@ export class SyncEngine {
       if (problem) return;
       both.lookedAt = lookedAt;
       const first = both.sinceHere === undefined || both.sinceThere === undefined;
-      both.sinceHere = apply(mine as Changes, both.here, both.todo);
-      both.sinceThere = apply(other as Changes, both.there, both.todo);
+      const meanwhile = (path: string): boolean => settled.has(join(both.tree.path, path));
+      both.sinceHere = apply(mine as Changes, both.here, both.todo, meanwhile);
+      both.sinceThere = apply(other as Changes, both.there, both.todo, meanwhile);
       // Gone from both since the journal was written.
       if (first) for (const path of both.agreed.paths()) if (!both.here.has(path) && !both.there.has(path)) both.todo.add(path);
     });
@@ -572,6 +609,7 @@ export class SyncEngine {
 
   /** Both sides have `entry` now. Anything that happened to the file since shows at the next look. */
   private settle({ both, path }: Work, entry: Entry | undefined): void {
+    for (const settled of this.looks) settled.add(join(both.tree.path, path));
     for (const side of [both.here, both.there]) {
       if (entry) side.set(path, entry);
       else side.delete(path);
@@ -638,21 +676,24 @@ const isAboutFiles = (err: unknown): boolean => err instanceof AnsweredError || 
 const isTooBig = ({ tree, here, there }: Both, path: string): boolean =>
   tree.max !== undefined && Math.max(here.get(path)?.[0] ?? 0, there.get(path)?.[0] ?? 0) > tree.max;
 
-function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>): string {
-  if (changes.full) {
-    for (const path of side.keys()) {
-      if (path in changes.entries) continue;
-      side.delete(path);
-      todo.add(path);
-    }
-  }
-  for (const [path, entry] of Object.entries(changes.entries)) {
-    if (sameEntry(side.get(path), entry ?? undefined) && side.has(path) === (entry !== null)) continue;
+/**
+ * Returns where the next look goes on from. `meanwhile`: copied or removed by
+ * ourselves while the question was on its way, so the answer may be about the
+ * time before. If it says anything new, that is no news, least of all that
+ * the file is gone: ask from the beginning next time.
+ */
+function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>, meanwhile: (path: string) => boolean): string | undefined {
+  let doubtful = false;
+  const found = (path: string, entry: Entry | undefined): void => {
+    if (sameEntry(side.get(path), entry) && side.has(path) === (entry !== undefined)) return;
+    if (meanwhile(path)) return void (doubtful = true);
     if (entry) side.set(path, entry);
     else side.delete(path);
     todo.add(path);
-  }
-  return changes.token;
+  };
+  if (changes.full) for (const path of [...side.keys()]) if (!(path in changes.entries)) found(path, undefined);
+  for (const [path, entry] of Object.entries(changes.entries)) found(path, entry ?? undefined);
+  return doubtful ? undefined : changes.token;
 }
 
 async function transfer(

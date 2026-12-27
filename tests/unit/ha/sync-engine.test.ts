@@ -414,6 +414,81 @@ describe('files that either machine may change', () => {
     expect(await engine.round()).toBe(true);
     expect(sent).toEqual(['notes/hook', 'talks/today']);
   });
+
+  it('does not take for deleted what it copied while the answer was on its way', async () => {
+    const { make, socket } = await setup();
+    const real = remoteSide(socket);
+    let hold: Promise<void> | undefined;
+    const late: SyncSide = {
+      ...real,
+      look: async (questions) => {
+        const answer = await real.look(questions);
+        await hold;
+        return answer;
+      },
+    };
+    const engine = make({ there: late });
+    put('A', 'notes/a', '1');
+    await engine.round();
+    // The other machine starts over and has to tell everything again; meanwhile a file goes there.
+    let release = () => {};
+    hold = new Promise((resolve) => (release = resolve));
+    const again = make({ there: late });
+    put('A', 'notes/b', 'new');
+    const pass = again.round();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // As a background copy does it, which does not wait for the look.
+    const inside = again as unknown as { files: Array<{ here: Map<string, unknown>; there: Map<string, unknown> }>; settle(work: unknown, entry: unknown): void };
+    await real.take(await new LocalSide(join(root, 'A'), () => true).give([{ path: 'notes/b' }]));
+    inside.settle({ both: inside.files[0], path: 'b' }, [3, clock, statSync(abs('A', 'notes/b')).mode & 0o777]);
+    release();
+    hold = undefined;
+    await pass;
+    expect(get('A', 'notes/b')).toBe('new');
+    expect(kept('A', 'trash')).toEqual([]);
+    expect(await again.round()).toBe(true);
+    expect([get('A', 'notes/b'), get('B', 'notes/b')]).toEqual(['new', 'new']);
+  });
+
+  describe('in a hurry', () => {
+    it('brings what was asked for, and only that, without waiting for a big file on its way', async () => {
+      const { make, socket } = await setup();
+      const real = remoteSide(socket);
+      const started: string[] = [];
+      // The connection for files never gets anywhere with the big one.
+      const slow: SyncSide = { ...real, take: async (stream) => (stream.on('error', () => {}).resume(), new Promise(() => {})) };
+      const local = new LocalSide(join(root, 'A'), () => true);
+      closing.push(() => local.close());
+      const give = local.give.bind(local);
+      local.give = (wanted) => (started.push(...wanted.map(({ path }) => path)), give(wanted));
+      const engine = make({ here: local, thereForFiles: slow });
+      put('A', 'notes/huge', 'x'.repeat(9 * 1024 * 1024));
+      void engine.round().catch(() => {});
+      await expect.poll(() => started).toContain('notes/huge');
+      put('A', 'notes/talks/1.jsonl', '{"n":1}\n');
+      put('A', 'notes/talks/1/agent.jsonl', '{}');
+      put('A', 'notes/talks/2.jsonl', '{}');
+      await engine.hurry('push', ['notes/talks/1.jsonl', 'notes/talks/1'], 5_000);
+      expect(get('B', 'notes/talks/1.jsonl')).toBe('{"n":1}\n');
+      expect(has('B', 'notes/talks/1/agent.jsonl')).toBe(true);
+      expect(has('B', 'notes/talks/2.jsonl')).toBe(false);
+      add('B', 'notes/talks/1.jsonl', '{"n":2}\n');
+      put('B', 'notes/talks/3.jsonl', '{}');
+      await engine.hurry('pull', ['notes/talks/1.jsonl', 'notes/talks/none.jsonl'], 5_000);
+      expect(get('A', 'notes/talks/1.jsonl')).toBe('{"n":1}\n{"n":2}\n');
+      expect(has('A', 'notes/talks/3.jsonl')).toBe(false);
+    });
+
+    it('says so when it could not be done in time', async () => {
+      const { engine } = await setup();
+      put('A', 'notes/secret', 'x');
+      chmodSync(abs('A', 'notes/secret'), 0o000);
+      put('A', 'notes/other', 'y');
+      await expect(engine.hurry('push', ['notes'], 700)).rejects.toThrow('1 of');
+      expect(get('B', 'notes/other')).toBe('y');
+      await engine.hurry('push', ['notes/other', 'elsewhere/x'], 700);
+    });
+  });
 });
 
 describe('whatever happens', () => {
