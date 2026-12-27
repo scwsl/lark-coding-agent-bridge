@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -645,3 +645,44 @@ describe('restricted chats', () => {
   });
 });
 
+describe('a home where ~/Desktop is a symlink', () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'guard-link-')));
+  const real = join(home, 'Workspace', 'Desktop', 'coding');
+  for (const dir of ['open/app', 'readonly', 'closed']) mkdirSync(join(real, dir), { recursive: true });
+  symlinkSync(join('Workspace', 'Desktop'), join(home, 'Desktop'));
+  const run = (g: ReturnType<typeof ownerOnlyGuard>, toolName: string, toolInput: Record<string, unknown>, cwd: string) =>
+    spawnSync(process.execPath, [g.hookScript], {
+      input: JSON.stringify({ tool_name: toolName, tool_input: toolInput, cwd }),
+      env: { ...process.env, ...claudeGuardArgs(g).env },
+      encoding: 'utf8',
+    }).status;
+  const guest = ownerOnlyGuard({
+    larkChannelHome: join(home, '.lark-channel'),
+    guestRoots: ['~/Desktop/coding/open'],
+    guestReadOnlyRoots: ['~/Desktop/coding/readonly'],
+    home,
+    root: ROOT,
+  });
+
+  it.each([join('Desktop', 'coding'), join('Workspace', 'Desktop', 'coding')])('opens the same to a guest, and no more, seen as ~/%s', (path) => {
+    const at = join(home, path);
+    const cwd = join(at, 'open', 'app');
+    expect(run(guest, 'Bash', { command: 'cat App.java' }, cwd)).toBe(0);
+    expect(run(guest, 'Edit', { file_path: join(at, 'open/app/App.java'), old_string: 'a', new_string: 'b' }, cwd)).toBe(0);
+    expect(run(guest, 'Read', { file_path: join(at, 'readonly/a.md') }, cwd)).toBe(0);
+    expect(run(guest, 'Edit', { file_path: join(at, 'readonly/a.md'), old_string: 'a', new_string: 'b' }, cwd)).toBe(2);
+    expect(run(guest, 'Bash', { command: `echo x > ${at}/readonly/a.md` }, cwd)).toBe(2);
+    expect(run(guest, 'Read', { file_path: join(at, 'closed/a.md') }, cwd)).toBe(2);
+    expect(run(guest, 'Bash', { command: 'cat ../../closed/a.md' }, cwd)).toBe(2);
+  });
+
+  it('keeps what a restricted chat may not see closed under either name', () => {
+    const owner = restrictedChatGuard(undefined, { deniedPaths: ['~/Desktop'], readOnlyPaths: ['~/Desktop/coding/readonly'], deniedCommands: [] }, { home, root: ROOT });
+    for (const at of [join(home, 'Desktop', 'coding'), real]) {
+      expect(run(owner, 'Read', { file_path: join(at, 'closed/a.md') }, home)).toBe(2);
+      expect(run(owner, 'Bash', { command: `cat ${at}/closed/a.md` }, home)).toBe(2);
+      expect(run(owner, 'Read', { file_path: join(at, 'readonly/a.md') }, home)).toBe(0);
+    }
+    expect(claudeGuardArgs(owner).args).toContain(`Edit(/${real.slice(0, -'/coding'.length)}/**)`);
+  });
+});

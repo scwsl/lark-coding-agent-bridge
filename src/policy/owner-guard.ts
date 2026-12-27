@@ -134,6 +134,20 @@ function escapeRe(s: string): string {
 }
 
 /**
+ * A path, and the one it leads to when there is a symlink on the way (a
+ * `~/Desktop` that lives elsewhere): the working directory a run is told is
+ * the latter, so the hook gets to see both.
+ */
+function spellings(path: string): string[] {
+  try {
+    const real = realpathSync(path);
+    return real === path ? [path] : [path, real];
+  } catch {
+    return [path];
+  }
+}
+
+/**
  * Opens the read-only paths lying inside a fenced (`bash: 'any'`) tree: the
  * hook lets them be named. Their own `write` rules still refuse changes.
  */
@@ -178,13 +192,14 @@ export function ownerOnlyGuard(opts: {
     opts.chatId ? `|${escapeRe(opts.chatId)}(?:_[^/\\s'"\`;|&()<>]+)?` : ''
   })${NAME_END}`;
   const guestRoots = (opts.guestRoots ?? []).map(expand);
+  const readOnly = readOnlyRoots.flatMap(spellings);
   return {
     home,
     allowedRoots: [
-      ...guestRoots,
+      ...guestRoots.flatMap(spellings),
       // Readable like an opened project; the `write` rules below fence edits.
-      ...readOnlyRoots,
-      ...(opts.workspace ? [opts.workspace] : []),
+      ...readOnly,
+      ...(opts.workspace ? spellings(opts.workspace) : []),
       // What the agent needs to do its job for anyone: skills (read and run,
       // never write — the rules below still apply) and command-line tools.
       join(claude, 'skills'),
@@ -196,15 +211,15 @@ export function ownerOnlyGuard(opts: {
     rules: [
       // A read-only root inside these trees (say one skill of a synced skill
       // library) stays readable and runnable.
-      carveReadOnly({ path: root, bash: 'any' }, readOnlyRoots),
+      carveReadOnly({ path: root, bash: 'any' }, readOnly),
       // Attachments the user sent land under media/ and must stay readable.
-      carveReadOnly({ path: lc, bash: 'any', allow: [media, notes] }, readOnlyRoots),
+      carveReadOnly({ path: lc, bash: 'any', allow: [media, notes] }, readOnly),
       ...['CLAUDE.md', 'settings.json', 'settings.local.json', 'skills', 'agents', 'scripts', 'projects'].map(
         (name): GuardRule => ({ path: join(claude, name), bash: 'write' }),
       ),
       { path: join(home, '.local', 'bin'), bash: 'write' },
       { path: join(home, 'Library', 'LaunchAgents'), bash: 'write' },
-      ...readOnlyRoots.map((path): GuardRule => ({ path, bash: 'write' })),
+      ...readOnly.map((path): GuardRule => ({ path, bash: 'write' })),
       // Readable through the allow above, never writable.
       ...profileDirs(lc).map((dir): GuardRule => ({ path: join(dir, 'knowledge'), bash: 'write' })),
     ],
@@ -276,8 +291,9 @@ export function restrictedChatGuard(
     deniedCommands: [],
     hookScript: join(opts.root ?? bridgeRoot(), 'bin', 'bridge-guard.mjs'),
   };
-  const paths = (chat.deniedPaths ?? []).map(expand);
-  const readOnly = (chat.readOnlyPaths ?? []).map(expand);
+  const paths = (chat.deniedPaths ?? []).map(expand).flatMap(spellings);
+  const readOnlyPaths = (chat.readOnlyPaths ?? []).map(expand);
+  const readOnly = readOnlyPaths.flatMap(spellings);
   const inside = (p: string, root: string): boolean => p === root || p.startsWith(`${root}/`);
   // A read-only path stays readable inside a fenced tree: the hook lets it be
   // named, and Claude's own Read deny is dropped for the trees holding one.
@@ -309,7 +325,7 @@ export function restrictedChatGuard(
       ? {
           openDirs: [
             ...baseOpen.map((d) => (readOnlyHere(d.path) ? { ...d, readOnly: true } : d)),
-            ...readOnly.filter((p) => !baseOpen.some((d) => d.path === p)).map((path) => ({ path, readOnly: true })),
+            ...readOnlyPaths.filter((p) => !baseOpen.some((d) => d.path === p)).map((path) => ({ path, readOnly: true })),
           ],
         }
       : {}),
