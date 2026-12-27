@@ -15,6 +15,7 @@ import {
   runClaudeAccountSet,
   runClaudeAccountSwitch,
 } from './commands/claude-account';
+import { runHaDrill, runHaInit, runHaStatus, runHaSwitch } from './commands/ha';
 import { runKillCli, runPs } from './commands/ps';
 import {
   runSecretsGet,
@@ -234,6 +235,34 @@ program
   .option('--web-ui', 'target the supervisor service instead of a per-profile one')
   .action(async (opts: { profile?: string; webUi?: boolean }) => {
     await runServiceUnregister({ profile: opts.profile, webUi: opts.webUi });
+  });
+
+const ha = program.command('ha').description('Two machines hosting one bot (docs/ha.md)');
+
+ha.command('status').description('Show who is on duty and how this machine sees the other one').action(async () => {
+  await runHaStatus();
+});
+
+ha.command('switch').description('Hand duty over to the other machine, or take it back').action(async () => {
+  await runHaSwitch();
+});
+
+ha.command('init')
+  .description('Write the first row of the board')
+  .option('--table <id>', 'another table than the one in ha.json')
+  .option('--profile <name>', 'profile whose app credentials to use')
+  .action(async (opts: { table?: string; profile?: string }) => {
+    await runHaInit(opts);
+  });
+
+ha.command('drill')
+  .description('Run this half of the pair against a drill table, without the bot')
+  .requiredOption('--table <id>', 'Base table used instead of the real one')
+  .option('--machine <name>', 'name on the board')
+  .option('--witness <message>', 'message whose reactions serve as the second channel')
+  .option('--profile <name>', 'profile whose app credentials to use')
+  .action(async (opts: { table: string; machine?: string; witness?: string; profile?: string }) => {
+    await runHaDrill(opts);
   });
 
 const secrets = program

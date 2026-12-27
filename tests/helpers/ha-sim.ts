@@ -7,10 +7,10 @@ import {
   type HaIntervals,
   type HaMemory,
   type HaRole,
-  type StopMode,
   type TakeoverInfo,
 } from '../../src/ha/controller';
 import type { PeerClient } from '../../src/ha/peer';
+import type { StopMode } from '../../src/runtime/duty';
 import type { Witness } from '../../src/ha/witness';
 
 /**

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { dutyChanged, type DutySource, type DutyState } from '../runtime/duty';
+import { dutyChanged, type DutySource, type DutyState, type StopMode } from '../runtime/duty';
 import { currentTerm, sameTerm, TermRowGoneError, type Board, type TermRecord } from './board';
 import { elapsedAtLeast, elapsedAtMost, type HaClock, type Moment } from './clock';
 import { DEFAULT_TIMINGS, Lease, Silence, type HaTimings, type Term } from './lease';
@@ -11,14 +11,6 @@ export type HaRole =
   | 'primary'
   /** 从: on duty only while the primary cannot be. */
   | 'standby';
-
-export type StopMode =
-  /** Finished up on purpose: leave everything on disk, the other machine continues it. */
-  | 'handover'
-  /** The other machine is already acting: kill, say nothing, register nothing. */
-  | 'lost'
-  /** The process is going away. */
-  | 'shutdown';
 
 export interface TakeoverInfo {
   epoch: number;
@@ -238,6 +230,10 @@ export class HaController implements DutySource {
   }
 
   // ---- what the rest of the bridge asks ----------------------------------
+
+  get machine(): string {
+    return this.deps.machine;
+  }
 
   state(): DutyState {
     if (!this.holds()) return 'off';
