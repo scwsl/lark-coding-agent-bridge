@@ -235,6 +235,30 @@ describe('双机值班', () => {
     expect(world.violations).toEqual([]);
   });
 
+  it('goes for duty as soon as the standby has let go, whenever that is', async () => {
+    const waits: number[] = [];
+    for (let seed = 1; seed <= 30; seed++) {
+      const world = new World(prng(seed));
+      world.linkLegMs = 15;
+      const { host, standby } = pair(world);
+      host.boot();
+      await until(world, () => host.service.running, MIN);
+      standby.boot();
+      standby.service.stopMs = 4 * S;
+      await world.run(MIN);
+      host.controller.requestSwitch('manual');
+      await until(world, () => standby.service.running, MIN);
+      await world.run(MIN);
+      host.controller.requestSwitch('manual');
+      const seen = (what: string) => () => world.trace.some((line) => line.includes(what));
+      await until(world, seen('standby: released'), MIN);
+      waits.push(await until(world, seen('term 4 for host created'), MIN));
+      expect(world.violations).toEqual([]);
+    }
+    // Copying the state (2 s), looking at the board before and after that, and the attempt itself.
+    expect(waits.reduce((sum, s) => sum + s, 0) / waits.length).toBeLessThan(8.5);
+  });
+
   it('refuses to switch to a standby it cannot reach', async () => {
     const { world, host } = await settled();
     world.linkUp = false;

@@ -69,6 +69,8 @@ export interface HaIntervals {
   watchMs: number;
   /** No word over the direct link for this long: start looking at the board. */
   directLostMs: number;
+  /** How often the primary asks how far the other machine is with handing over: nobody is on duty in between. */
+  handoverMs: number;
   /** The primary must have been fit this long before it asks for duty back; longer after repeated takeovers. */
   stableMs: readonly number[];
   /** Takeovers within this window count towards `stableMs`. */
@@ -91,6 +93,7 @@ export const DEFAULT_INTERVALS: HaIntervals = {
   watchIdleMs: 300_000,
   watchMs: 15_000,
   directLostMs: 40_000,
+  handoverMs: 1_000,
   stableMs: [300_000, 900_000, 3_600_000],
   flapWindowMs: 6 * 3_600_000,
   drainMs: 600_000,
@@ -286,7 +289,8 @@ export class HaController implements DutySource {
     const activity = this.holds() ? this.deps.service.activity() : { active: 0, waiting: 0 };
     return {
       machine: this.deps.machine,
-      phase: this.phaseNow,
+      // Not over until the board says so: that is what the other machine goes by.
+      phase: this.releasing ? 'handing-over' : this.phaseNow,
       epoch: this.knownEpoch(),
       ...(top ? { holder: top.holder, status: top.status } : {}),
       ...activity,
@@ -965,7 +969,7 @@ export class HaController implements DutySource {
       }
       return;
     }
-    if (!this.jobs.peer.due(this.peerSeen?.status.phase === 'handing-over' ? this.every.retryMs : this.every.watchMs)) return;
+    if (!this.jobs.peer.due(this.peerSeen?.status.phase === 'handing-over' ? this.every.handoverMs : this.every.watchMs)) return;
     this.jobs.peer.run(
       async () => {
         const status = this.shouldAskBack()
@@ -973,7 +977,7 @@ export class HaController implements DutySource {
           : await peer.status();
         this.peerSeen = { status, at: this.deps.clock.now() };
         if (status.wantsReturn) this.wantBack = true;
-        if (status.phase !== 'on' && status.phase !== 'handing-over') this.jobs.read.soon(this.every.retryMs);
+        if (status.phase !== 'on' && status.phase !== 'handing-over') this.jobs.read.soon(this.every.handoverMs);
       },
       (err) => {
         this.peerSeen = undefined;

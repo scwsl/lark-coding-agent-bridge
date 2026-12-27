@@ -50,6 +50,8 @@ export class World {
   /** Chance that a call is slow, and how slow. */
   slowChance = 0;
   slowMs = 60_000;
+  /** One way over the direct link; as slow as everything else unless set. */
+  linkLegMs: number | undefined;
   readonly machines: Machine[] = [];
   readonly violations: string[] = [];
   /** Everything that happened, both machines interleaved; `failure()` shows the part that matters. */
@@ -127,7 +129,7 @@ export class World {
   }
 
   /** One request: the way there, its effect, the way back; `timeoutMs` is the caller's patience. */
-  call<T>(from: Machine, up: () => boolean, effect: () => T, timeoutMs = 10_000): Promise<T> {
+  call<T>(from: Machine, up: () => boolean, effect: () => T, timeoutMs = 10_000, legMs?: number): Promise<T> {
     const life = from.life;
     return new Promise<T>((resolve, reject) => {
       let settled = false;
@@ -137,7 +139,8 @@ export class World {
         // Answers reach a sleeping machine when it wakes, a crashed one never.
         from.whenAwake(life, fn);
       };
-      const leg = (): number => (this.random() < this.slowChance ? this.random() * this.slowMs : 50 + this.random() * 1200);
+      const leg = (): number =>
+        legMs ?? (this.random() < this.slowChance ? this.random() * this.slowMs : 50 + this.random() * 1200);
       this.schedule(timeoutMs, () => settle(() => reject(new Error('timeout'))));
       this.schedule(leg(), () => {
         if (!from.online || !up()) {
@@ -329,7 +332,7 @@ export class Machine {
       return world.linkUp && other !== undefined && other.up && other.online && !other.asleep;
     };
     const ask = <T>(effect: (c: HaController) => T): Promise<T> =>
-      world.call(this, reachable, () => effect(this.other!.controller), 8_000);
+      world.call(this, reachable, () => effect(this.other!.controller), 8_000, world.linkLegMs);
     const peer: PeerClient = {
       beat: (r) => ask((c) => c.onBeat(r)),
       status: () => ask((c) => c.status()),
