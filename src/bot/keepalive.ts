@@ -39,6 +39,8 @@ export interface KeepaliveDeps {
   domain: string;
   /** Force-reconnect callback. Bridge uses `controls.restart`. */
   forceReconnect: () => Promise<void>;
+  /** The connection is up: called on every tick that finds it so. */
+  onConnected?: () => void;
 }
 
 export interface KeepaliveHandle {
@@ -46,7 +48,7 @@ export interface KeepaliveHandle {
 }
 
 export function startKeepalive(deps: KeepaliveDeps): KeepaliveHandle {
-  const { channel, domain, forceReconnect } = deps;
+  const { channel, domain, forceReconnect, onConnected } = deps;
 
   let lastTick = 0;
   let consecutiveDown = 0;
@@ -83,6 +85,7 @@ export function startKeepalive(deps: KeepaliveDeps): KeepaliveHandle {
       }
       consecutiveDown = 0;
       networkDownTicks = 0;
+      onConnected?.();
       return;
     }
 

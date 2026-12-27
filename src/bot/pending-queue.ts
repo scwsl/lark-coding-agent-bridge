@@ -1,5 +1,9 @@
 import type { NormalizedMessage } from '@larksuite/channel';
 import { log } from '../core/logger';
+import { mayStartWork } from '../runtime/duty';
+
+/** Dual host: how often a due batch looks again while nothing may start here. */
+const HELD_RECHECK_MS = 1_000;
 
 interface PendingEntry {
   messages: NormalizedMessage[];
@@ -163,6 +167,10 @@ export class PendingQueue {
   private flush(scope: string): void {
     const entry = this.map.get(scope);
     if (!entry) return;
+    if (!mayStartWork()) {
+      entry.timer = setTimeout(() => this.flush(scope), HELD_RECHECK_MS);
+      return;
+    }
     this.map.delete(scope);
     this.onChange?.(scope, []);
     try {

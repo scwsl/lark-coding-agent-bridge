@@ -18,8 +18,19 @@ export type DutyState =
   /** The other machine is on duty: whatever was in progress here is void. */
   | 'off';
 
+/** Why the bridge stops serving on this machine. */
+export type StopMode =
+  /** Finished up on purpose: leave everything on disk, the other machine continues it. */
+  | 'handover'
+  /** The other machine is already acting: kill, say nothing, register nothing. */
+  | 'lost'
+  /** The process is going away. */
+  | 'shutdown';
+
 export interface DutySource {
   state(): DutyState;
+  /** This machine's name in the pair. */
+  machine: string;
 }
 
 let source: DutySource | undefined;
@@ -44,6 +55,11 @@ export function dutyShared(): boolean {
   return source !== undefined;
 }
 
+/** This machine's name in the pair; undefined on a single machine. */
+export function dutyMachine(): string | undefined {
+  return source?.machine;
+}
+
 /** To be called by the source whenever `state()` starts to answer differently. */
 export function dutyChanged(): void {
   if (dutyState() === 'suspended') return;
@@ -62,6 +78,20 @@ export async function dutySettled(): Promise<boolean> {
     if (state !== 'suspended') return state === 'on';
     await new Promise<void>((resolve) => waiters.add(resolve));
   }
+}
+
+const holds = new Set<symbol>();
+
+/** 交班收尾: what is running goes on, nothing new starts until the returned function is called. */
+export function holdNewWork(): () => void {
+  const hold = Symbol('hold');
+  holds.add(hold);
+  return () => void holds.delete(hold);
+}
+
+/** Whether a turn, a scheduled job or a resume may start right now. */
+export function mayStartWork(): boolean {
+  return holds.size === 0 && onDuty();
 }
 
 /** Thrown by outbound calls of a machine that is no longer on duty. */

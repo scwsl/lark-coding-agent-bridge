@@ -30,6 +30,8 @@ function isPendingRecord(x: unknown): x is PendingRecord {
  */
 export class PendingStore {
   private data: PendingMap = {};
+  /** Batches that left the queue and whose run is not on record yet, by scope. */
+  private readonly starting = new Map<string, PendingRecord>();
   private readonly file: JsonFile;
 
   constructor(path: string) {
@@ -61,6 +63,27 @@ export class PendingStore {
     this.schedulePersist();
   }
 
+  /**
+   * A batch left the queue. Preparing its run takes seconds (context, effort,
+   * a free slot): until {@link started}, it stays on disk like a queued one.
+   */
+  start(scope: string, messages: readonly NormalizedMessage[], now: number = Date.now()): void {
+    this.starting.set(scope, { scope, queuedAt: now, messages: [...messages] });
+    this.schedulePersist();
+  }
+
+  /** Its run is on record (run-registry.ts), or it needs none. */
+  started(scope: string): void {
+    if (this.starting.delete(scope)) this.schedulePersist();
+  }
+
+  /** Forget everything, on disk too: the other machine of a pair has taken it over. */
+  drop(): void {
+    this.data = {};
+    this.starting.clear();
+    this.schedulePersist();
+  }
+
   /** Everything left by a previous process; removed as it is returned. */
   takeAll(): PendingRecord[] {
     const records = Object.values(this.data);
@@ -75,6 +98,10 @@ export class PendingStore {
   }
 
   private schedulePersist(): void {
-    this.file.write(JSON.stringify(this.data));
+    const all: PendingMap = { ...this.data };
+    for (const [scope, batch] of this.starting) {
+      all[scope] = { ...batch, messages: [...batch.messages, ...(this.data[scope]?.messages ?? [])] };
+    }
+    this.file.write(JSON.stringify(all));
   }
 }

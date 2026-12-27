@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { paths } from '../config/paths';
 import { log } from '../core/logger';
 import { JsonFile } from '../platform/json-file';
+import { dutyMachine } from './duty';
 import { isAlive } from './registry';
 
 /**
@@ -29,6 +30,8 @@ export interface RunRecord {
   startedAt: number;
   /** pid of the bridge daemon that owns this run. */
   ownerPid: number;
+  /** Dual host: the machine that pid belongs to. A record of the other machine is an orphan here. */
+  host?: string;
   /**
    * Who the run would be resumed for, recorded only for runs the bot owner
    * started — the only ones resumed without being asked again.
@@ -88,9 +91,11 @@ export class RunRegistry {
   private data: RunMap = {};
   private readonly file: JsonFile;
   private readonly pid: number;
+  private readonly host: string | undefined;
 
-  constructor(path: string = paths.runsFile, pid: number = process.pid) {
+  constructor(path: string = paths.runsFile, pid: number = process.pid, host: string | undefined = dutyMachine()) {
     this.pid = pid;
+    this.host = host;
     this.file = new JsonFile(path, {
       mode: 0o600,
       onLoadError: (err, movedTo) => {
@@ -116,8 +121,8 @@ export class RunRegistry {
     }
   }
 
-  start(rec: Omit<RunRecord, 'ownerPid'>): void {
-    this.data[rec.runId] = { ...rec, ownerPid: this.pid };
+  start(rec: Omit<RunRecord, 'ownerPid' | 'host'>): void {
+    this.data[rec.runId] = { ...rec, ownerPid: this.pid, ...(this.host ? { host: this.host } : {}) };
     this.schedulePersist();
   }
 
@@ -142,6 +147,7 @@ export class RunRegistry {
    */
   takeOrphans(now: number = Date.now()): RunRecord[] {
     const orphans = Object.values(this.data).filter((r) => {
+      if (r.host !== undefined && this.host !== undefined && r.host !== this.host) return true;
       if (r.ownerPid === this.pid) return false;
       if (!isAlive(r.ownerPid)) return true;
       return now - r.startedAt > RUN_STALE_AFTER_MS;
@@ -157,7 +163,7 @@ export class RunRegistry {
    * report the interruption ourselves instead of leaving it to the next boot.
    */
   takeOwn(): RunRecord[] {
-    const own = Object.values(this.data).filter((r) => r.ownerPid === this.pid);
+    const own = this.listOwn();
     if (own.length === 0) return [];
     for (const r of own) delete this.data[r.runId];
     this.schedulePersist();
@@ -170,7 +176,7 @@ export class RunRegistry {
 
   /** Non-mutating snapshot of the records this process owns. */
   listOwn(): RunRecord[] {
-    return Object.values(this.data).filter((r) => r.ownerPid === this.pid);
+    return Object.values(this.data).filter((r) => r.ownerPid === this.pid && (r.host ?? this.host) === this.host);
   }
 
   async flush(): Promise<void> {

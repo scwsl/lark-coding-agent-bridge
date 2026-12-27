@@ -1,4 +1,5 @@
 import { log } from '../core/logger';
+import { mayStartWork } from '../runtime/duty';
 import { JsonFile } from '../platform/json-file';
 import { formatMoment, runStrings, type Locale } from '../card/i18n';
 import { limitLabel as cardLimitLabel } from '../card/pause-notice';
@@ -65,7 +66,7 @@ export interface PendingResume {
   /** The task ledger to resume from (`interrupted` only). */
   ledger?: string;
   /** What interrupted it, for the resume prompt. */
-  reason?: 'killed' | 'restart' | 'shutdown';
+  reason?: 'killed' | 'restart' | 'shutdown' | 'moved';
   /** 1 for the first resume of a task, +1 each time a resume hits the quota again. */
   attempt: number;
   createdAt: number;
@@ -169,8 +170,16 @@ export class AutoResumer {
     return existing;
   }
 
+  /** Forget everything: the other machine of a pair has taken it over. */
+  async drop(): Promise<void> {
+    this.resumes.clear();
+    this.fired.clear();
+    await this.persist();
+  }
+
   /** Fire every resume due by `now`. Exposed for tests. */
   async tick(now: number = this.now()): Promise<void> {
+    if (!mayStartWork()) return;
     const due = [...this.resumes.values()].filter((r) => r.resumeAt <= now);
     if (due.length === 0) return;
     for (const r of due) {

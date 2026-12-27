@@ -1,4 +1,5 @@
 import { log } from '../core/logger';
+import { mayStartWork } from '../runtime/duty';
 import { CronParseError, nextCronTime, parseCron } from './cron';
 import { notifyJobChat, runScheduledJob, scheduleLabel, type JobRunnerDeps } from './runner';
 import type { JobStore } from './store';
@@ -113,6 +114,7 @@ export class Scheduler {
    * A job already due or running is skipped, never queued twice.
    */
   async tick(): Promise<void> {
+    if (!mayStartWork()) return;
     const now = this.now();
     const stops = this.stops;
     const dispatched: Promise<void>[] = [];

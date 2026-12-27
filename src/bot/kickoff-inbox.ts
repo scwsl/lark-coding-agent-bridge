@@ -1,6 +1,7 @@
 import { readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { log } from '../core/logger';
+import { mayStartWork } from '../runtime/duty';
 import { scopeKey } from './scope';
 
 /**
@@ -62,7 +63,7 @@ export class KickoffInbox {
 
   /** One pass over the directory. Returns how many tasks were started. */
   async tick(): Promise<number> {
-    if (this.ticking) return 0;
+    if (this.ticking || !mayStartWork()) return 0;
     this.ticking = true;
     try {
       let names: string[];

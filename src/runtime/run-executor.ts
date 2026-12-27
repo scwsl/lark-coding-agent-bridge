@@ -5,6 +5,7 @@ import { ProcessPool, type PoolWait } from './process-pool';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { log } from '../core/logger';
 import { agentDescriptor, isAgentKind } from '../agent/registry';
+import { dutySettled } from './duty';
 import { RunRejected, SpawnFailed } from './errors';
 import type { RunGuard } from '../policy/owner-guard';
 import { isTerminalEvent, ProcessSession } from './process-session';
@@ -172,12 +173,8 @@ export class RunExecutor {
     if (input.policy.expiresAt <= this.now()) {
       throw new RunRejected('policy-expired', 'run policy expired before spawn');
     }
-    if (this.activeRuns.newRunsPaused()) {
-      throw new RunRejected(
-        'reconnect-in-progress',
-        this.activeRuns.newRunsPauseReason() ?? 'new runs are temporarily paused',
-      );
-    }
+    const refused = await this.notNow();
+    if (refused) throw refused;
     const releaseScope = this.activeRuns.reserve(input.scopeId);
     if (!releaseScope) {
       throw new RunRejected('run-already-active', 'another run is already active for this scope');
@@ -188,13 +185,11 @@ export class RunExecutor {
       releaseScope();
       throw new RunRejected('pool-full', 'process pool is full');
     }
-    if (this.activeRuns.newRunsPaused()) {
+    const refusedAfterWait = await this.notNow();
+    if (refusedAfterWait) {
       release();
       releaseScope();
-      throw new RunRejected(
-        'reconnect-in-progress',
-        this.activeRuns.newRunsPauseReason() ?? 'new runs are temporarily paused',
-      );
+      throw refusedAfterWait;
     }
 
     const runId = this.createRunId();
@@ -293,13 +288,11 @@ export class RunExecutor {
         if (err instanceof SpawnFailed) throw err;
         throw new SpawnFailed('agent prepare failed', err, 'agent-prepare-failed');
       }
-      if (this.activeRuns.newRunsPaused()) {
+      const refusedAtLast = await this.notNow();
+      if (refusedAtLast) {
         release();
         releaseScope();
-        throw new RunRejected(
-          'reconnect-in-progress',
-          this.activeRuns.newRunsPauseReason() ?? 'new runs are temporarily paused',
-        );
+        throw refusedAtLast;
       }
       try {
         run = this.agent.run(runOptions);
@@ -401,6 +394,16 @@ export class RunExecutor {
         await cleanup(undefined);
       },
     };
+  }
+
+  /** Why a run may not start now. Waits while it is unclear which machine is on duty (dual host). */
+  private async notNow(): Promise<RunRejected | undefined> {
+    if (!(await dutySettled())) return new RunRejected('reconnect-in-progress', 'the other machine is on duty');
+    if (!this.activeRuns.newRunsPaused()) return undefined;
+    return new RunRejected(
+      'reconnect-in-progress',
+      this.activeRuns.newRunsPauseReason() ?? 'new runs are temporarily paused',
+    );
   }
 
   /**

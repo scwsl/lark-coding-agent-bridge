@@ -89,6 +89,11 @@ export class SessionStore {
     return entry.sessionId;
   }
 
+  /** Scopes with a record touched at or after `since`. */
+  scopesSince(since: number): string[] {
+    return Object.entries(this.data).filter(([, entry]) => entry.updatedAt >= since).map(([scope]) => scope);
+  }
+
   getRaw(chatId: string): SessionEntry | undefined {
     return this.data[chatId];
   }

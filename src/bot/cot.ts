@@ -1,6 +1,7 @@
 import type { AgentEvent } from '../agent/types';
 import type { CotMessagesMode, TenantBrand } from '../config/schema';
 import { log } from '../core/logger';
+import { dutySettled, NotOnDutyError } from '../runtime/duty';
 import { toolHeaderText } from '../card/tool-render';
 import type { RunState } from '../card/run-state';
 
@@ -52,6 +53,8 @@ export class CotClient {
 
   async request(path: string, init: RequestInit = {}): Promise<Record<string, unknown>> {
     const token = await this.tenantToken();
+    // Not through the SDK, so not behind its gate (duty-gate.ts).
+    if (!(await dutySettled())) throw new NotOnDutyError(path);
     const resp = await fetch(`${this.baseUrl}${path}`, {
       signal: AbortSignal.timeout(COT_REQUEST_TIMEOUT_MS),
       ...init,

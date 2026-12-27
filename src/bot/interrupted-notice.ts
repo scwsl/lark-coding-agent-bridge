@@ -1,9 +1,10 @@
 import type { LarkChannel } from '@larksuite/channel';
+import { runStrings } from '../card/i18n';
 import { log } from '../core/logger';
 import type { RunRecord } from '../runtime/run-registry';
 
 /** Why a run stopped without finishing. Decides the wording only. */
-export type InterruptCause = 'restart' | 'shutdown';
+export type InterruptCause = 'restart' | 'shutdown' | 'moved';
 
 function formatElapsed(ms: number): string {
   if (ms < 1000) return '不到 1 秒';
@@ -28,7 +29,8 @@ export function interruptedNoticeText(
   now: number = Date.now(),
   autoResume = false,
 ): string {
-  const why = cause === 'shutdown' ? 'bridge 关闭' : 'bridge 重启';
+  const why = runStrings('zh').interruptReasons[cause];
+  const back = cause === 'moved' ? '换过去后' : 'bridge 恢复后';
   const elapsed = formatElapsed(Math.max(0, now - rec.startedAt));
   const preview = clipPreview(rec.promptPreview);
   const lines = [
@@ -36,8 +38,8 @@ export function interruptedNoticeText(
     ...(preview ? [`任务：${preview}`] : []),
     autoResume
       ? rec.ledger
-        ? `会话上下文没丢，bridge 恢复后会按任务台账自动继续（${rec.ledger}），不用再发「继续」。`
-        : '会话上下文没丢，bridge 恢复后会自动接着做，不用再发「继续」。'
+        ? `会话上下文没丢，${back}会按任务台账自动继续（${rec.ledger}），不用再发「继续」。`
+        : `会话上下文没丢，${back}会自动接着做，不用再发「继续」。`
       : '会话上下文没丢——回一句「继续」我就接着往下做。',
   ];
   return lines.join('\n');

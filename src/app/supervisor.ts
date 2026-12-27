@@ -22,6 +22,7 @@ import {
   acquireProfileRuntimeLock,
   type AcquiredRuntimeLock,
 } from '../runtime/locks';
+import { onDuty, type StopMode } from '../runtime/duty';
 import { resolveProfileRuntime } from './profile-runtime';
 import {
   register,
@@ -135,9 +136,9 @@ class ManagedProfile {
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(mode: StopMode): Promise<void> {
     try {
-      await this.bridge?.disconnect();
+      await this.bridge?.disconnect(mode);
     } catch (err) {
       log.warn('supervisor', 'disconnect-failed', { profile: this.profile, err: String(err) });
     }
@@ -197,7 +198,8 @@ class ManagedProfile {
 
   /** Connect-before-disconnect reconnect for this profile (e.g. after /account). */
   private async restart(): Promise<void> {
-    if (this.restarting) return;
+    // Dual host: there is nothing to reconnect while the other machine serves, or may be about to.
+    if (this.restarting || !onDuty()) return;
     this.restarting = true;
     let nextAppLock: AcquiredRuntimeLock | undefined;
     try {
@@ -367,7 +369,7 @@ export class Supervisor {
     const managed = this.managed.get(profile);
     if (!managed) return;
     this.managed.delete(profile);
-    await managed.stop();
+    await managed.stop('shutdown');
     log.info('supervisor', 'profile-offline', { profile });
   }
 
@@ -377,11 +379,22 @@ export class Supervisor {
     await managed.controls.restart();
   }
 
-  /** Stop every profile — for process shutdown. */
-  async shutdown(): Promise<void> {
+  /** Stop every profile — for process shutdown, or because the other machine of a pair serves now. */
+  async shutdown(mode: StopMode = 'shutdown'): Promise<void> {
     const all = [...this.managed.values()];
     this.managed.clear();
-    await Promise.allSettled(all.map((m) => m.stop()));
+    await Promise.allSettled(all.map((m) => m.stop(mode)));
+  }
+
+  /** What all profiles together are busy with. */
+  activity(): { active: number; waiting: number } {
+    const total = { active: 0, waiting: 0 };
+    for (const { bridge } of this.managed.values()) {
+      const { active, waiting } = bridge.activity();
+      total.active += active;
+      total.waiting += waiting;
+    }
+    return total;
   }
 
   /** Sync best-effort unregister of all entries (for the process 'exit' hook). */

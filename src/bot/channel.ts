@@ -169,6 +169,7 @@ import { handleCommentMention } from './comments';
 import { recordRunSessionEvent, startRunFlow } from './run-flow';
 import { reportInterruptedRuns } from './interrupted-notice';
 import { RunRegistry } from '../runtime/run-registry';
+import { dutyMachine, onDuty, type StopMode } from '../runtime/duty';
 import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption } from '../knowledge/inject';
 import { NoteExposure } from '../knowledge/exposure';
 import { PushLog } from '../knowledge/push-log';
@@ -229,7 +230,10 @@ import {
   topicFollowupFolds,
 } from './supplement';
 import { applyRecall, RecalledMessages, settleEarlyRecalls } from './recall';
+import { CatchUp, recentConversations } from './catch-up';
 import { registerChannelEvents } from './channel-events';
+import { gateOutbound, gateSinks } from './duty-gate';
+import { IntakeLog } from './intake-log';
 import { attachEventHooks, resolveEventHooks } from '../events/hooks';
 import {
   type EditEvent,
@@ -369,7 +373,10 @@ async function withDeadline(task: Promise<void>, ms: number, step: string): Prom
 
 export interface BridgeChannel {
   channel: LarkChannel;
-  disconnect(): Promise<void>;
+  /** What it is busy with: agent processes at work, and messages waiting for one. */
+  activity(): { active: number; waiting: number };
+  /** `reconnect` (default): a new channel in this process takes over. */
+  disconnect(mode?: StopMode | 'reconnect'): Promise<void>;
 }
 
 export interface StartChannelDeps {
@@ -410,6 +417,10 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const pendingStore = deps.appPaths?.pendingFile ? new PendingStore(deps.appPaths.pendingFile) : undefined;
   await pendingStore?.load();
   const leftoverPending = pendingStore?.takeAll() ?? [];
+  // What came in and until when: recognises redelivered messages, and lets
+  // the catch-up below read back what was missed while not connected.
+  const intake = new IntakeLog(deps.appPaths?.profileDir ? join(deps.appPaths.profileDir, 'intake.json') : undefined);
+  await intake.load();
   // Who consumed how much of the owner's agent quota (/usage, card byline).
   const usageLedger = deps.appPaths?.usageFile ? new UsageLedger(deps.appPaths.usageFile) : undefined;
   await usageLedger?.load();
@@ -654,7 +665,12 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   };
 
   const channel = createLarkChannel(opts);
+  gateOutbound(channel);
   channelRef = channel;
+  /** Set once this process stops serving: what is not done yet stays on disk for the next one. */
+  let leaving = false;
+  /** Scopes whose batch left the queue and is not finished. */
+  const inHand = new Set<string>();
   // 撤回消息: recently recalled ids, for messages caught between queue and run.
   const recalled = new RecalledMessages();
   const media = new MediaCache(channel, deps.appPaths?.mediaDir);
@@ -686,6 +702,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     const firstMsg = batch[0];
     if (!firstMsg) return;
     pending.block(scope);
+    pendingStore?.start(scope, batch);
+    inHand.add(scope);
     void withTrace({ chatId: firstMsg.chatId }, async () => {
       log.info('flush', 'start', {
         scope,
@@ -737,6 +755,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           recalled,
           autoEfforts,
           ticketDesk,
+          onRecorded: () => pendingStore?.started(scope),
+          leaving: () => leaving,
           ...(knowledge ? { knowledge } : {}),
           ...(deps.appPaths?.profileDir
             ? {
@@ -755,6 +775,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       } finally {
         // A topic opener card no run took over (another reply mode, a rejected batch…) turns back into the notice.
         await releaseTopicOpener(channel, scope);
+        inHand.delete(scope);
+        if (!leaving) pendingStore?.started(scope);
         pending.unblock(scope);
         log.info('flush', 'end');
       }
@@ -825,8 +847,42 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     queuedReactions,
     ticketDesk,
   };
-  registerChannelEvents(channel, {
-    message: (msg) => intakeMessage({ ...intakeDeps, msg }),
+  const catchUp = new CatchUp({
+    channel,
+    appId: cfg.accounts.app.id,
+    intake,
+    active: onDuty,
+    wanted: ({ chatId, isDm, mentionsBot }) =>
+      isDm || mentionsBot || !requireMentionForChat(controls.profileConfig, controls.cfg, chatId),
+    conversations: (from) =>
+      recentConversations(
+        {
+          groups: () =>
+            channel.listChats({ pageSize: 100, maxPages: 5 }).then(
+              (chats) => chats.map((chat) => chat.id),
+              () => (controls.knownChats ?? []).map((chat) => chat.id),
+            ),
+          sessions,
+          ...(sessionCatalog ? { catalog: sessionCatalog } : {}),
+        },
+        from,
+      ),
+  });
+  catchUp.attach();
+  registerChannelEvents(channel, gateSinks({
+    message: async (msg) => {
+      if (!intake.take(msg.messageId)) {
+        log.info('intake', 'taken-already', { msgId: msg.messageId });
+        return;
+      }
+      // A command runs at most once: it may be the very thing that ends this process.
+      if (msg.content.trimStart().startsWith('/')) intake.settle(msg.messageId);
+      try {
+        await intakeMessage({ ...intakeDeps, msg: { ...msg, content: catchUp.annotate(msg.messageId, msg.content) } });
+      } finally {
+        intake.settle(msg.messageId);
+      }
+    },
     cardAction: (evt) =>
       handleCardAction({
         channel,
@@ -870,7 +926,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       };
     },
     edit: (evt) => intakeEdit({ ...intakeDeps, evt, edits }),
-  });
+  }));
 
   // 事件钩子: console-subscribed events (meeting starts, …) handed to local
   // commands, riding this connection for the same reason as recall/edit.
@@ -921,11 +977,14 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // Runs owned by a daemon that is gone — SIGKILL, crash, power loss. Their
   // cards are frozen mid-stream with nobody left to finish them, so tell the
   // chat instead. Fire-and-forget: a slow Feishu call must not delay startup.
+  const orphans = runs?.takeOrphans() ?? [];
+  const interruptedAt = new Set(orphans.map((run) => run.originMessageId));
+  for (const id of interruptedAt) intake.settle(id);
   if (runs) {
-    const orphans = runs.takeOrphans();
     if (orphans.length > 0) {
-      void resumeInterruptedRecords(autoResumer, orphans, 'restart')
-        .then((resumed) => reportInterruptedRuns(channel, orphans, 'restart', Date.now(), resumed))
+      const cause = orphans.some((run) => run.host !== undefined && run.host !== dutyMachine()) ? 'moved' : 'restart';
+      void resumeInterruptedRecords(autoResumer, orphans, cause)
+        .then((resumed) => reportInterruptedRuns(channel, orphans, cause, Date.now(), resumed))
         .catch((err: unknown) =>
           log.warn('interrupted-notice', 'sweep-failed', { err: String(err) }),
         );
@@ -934,7 +993,12 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // Messages that were waiting behind a run when the previous process went
   // away: recent ones are simply processed now, old ones are reported rather
   // than acted on long after the fact.
-  for (const record of leftoverPending) {
+  for (const { messages, ...rest } of leftoverPending) {
+    for (const { messageId } of messages) intake.settle(messageId);
+    // The run they were taken off the queue for did start, and is resumed above.
+    const waiting = messages.slice(messages.map((msg) => interruptedAt.has(msg.messageId)).lastIndexOf(true) + 1);
+    if (waiting.length === 0) continue;
+    const record = { ...rest, messages: waiting };
     if (Date.now() - record.queuedAt <= PENDING_REQUEUE_WINDOW_MS) {
       log.info('pending', 'requeued', { scope: record.scope, count: record.messages.length });
       for (const msg of record.messages) pending.push(record.scope, msg);
@@ -1073,7 +1137,9 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     channel,
     domain: probeDomain,
     forceReconnect: () => controls.restart(),
+    onConnected: () => catchUp.connected(),
   });
+  catchUp.connected();
 
   const worktreeCleanup = deps.appPaths?.profileDir ? startWorktreeCleanup({
     store: workspaces,
@@ -1109,8 +1175,20 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
 
   return {
     channel,
-    disconnect: async () => {
+    activity: () => ({
+      active: new Set([...inHand, ...activeRuns.scopes(), ...activeRuns.lingeringScopes()]).size,
+      waiting: pending.totalDepth(),
+    }),
+    disconnect: async (mode = 'reconnect') => {
+      leaving = mode !== 'reconnect';
+      if (mode !== 'lost' && channel.getConnectionStatus?.()?.state === 'connected') intake.closing();
       activeRuns.pauseNewRuns('bridge-disconnect');
+      if (mode === 'lost') {
+        // What was queued and running here is the other machine's now.
+        pending.cancelAll();
+        pendingStore?.drop();
+        runs?.takeOwn();
+      }
       await dreamGuard?.close();
       await worktreeCleanup?.stop();
       await windowStagger?.stop();
@@ -1155,18 +1233,21 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       await activeRuns.stopAll().catch((err: unknown) => {
         log.fail('disconnect', err, { step: 'stopAll' });
       });
-      if (runs) {
+      if (mode === 'lost') {
+        await autoResumer.drop();
+      } else if (runs) {
         // Bounded: launchd is already counting down to SIGKILL, and a hung
         // Feishu call must not be what stops us from exiting cleanly.
         const own = runs.takeOwn();
-        const resumed = await resumeInterruptedRecords(autoResumer, own, 'shutdown').catch(
+        const cause = mode === 'handover' ? 'moved' : 'shutdown';
+        const resumed = await resumeInterruptedRecords(autoResumer, own, cause).catch(
           (err: unknown) => {
             log.fail('auto-resume', err, { step: 'shutdown' });
             return new Set<string>();
           },
         );
         await withDeadline(
-          reportInterruptedRuns(channel, own, 'shutdown', Date.now(), resumed),
+          reportInterruptedRuns(channel, own, cause, Date.now(), resumed),
           SHUTDOWN_NOTICE_BUDGET_MS,
           'interrupted-notice',
         );
@@ -1191,6 +1272,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         codeSnippets,
         noteExposure,
         autoResumer,
+        runs,
+        intake,
       ];
       const [disconnectResult, ...flushResults] = await Promise.allSettled([
         channel.disconnect(),
@@ -1940,6 +2023,10 @@ interface RunBatchDeps {
   autoEfforts?: AutoEffortStore;
   /** 排队等候单 desk: a run that waits for a free slot answers with a ticket. */
   ticketDesk?: QueueTicketDesk;
+  /** The run is on record (run-registry.ts): the batch need not be kept any longer. */
+  onRecorded?: () => void;
+  /** This process stops serving; what it did not get to is left on disk. */
+  leaving?: () => boolean;
   /** For the rating call's scratch directory and account. */
   profileDir?: string;
 }
@@ -2621,6 +2708,8 @@ async function submitBatchRun(
   });
   if (!flow.ok) {
     log.info('run-flow', 'rejected', { scope, code: flow.rejectReason.code });
+    // Still on disk (pending-store.ts): the next process, or the other machine, runs it.
+    if (flow.rejectReason.code === 'reconnect-in-progress' && deps.leaving?.()) return undefined;
     log.warn('policy', 'denied', {
       scope,
       source: 'im',
@@ -2655,6 +2744,7 @@ async function submitBatchRun(
       locale: detectLocale(batch.map((m) => m.content)),
     },
   });
+  deps.onRecorded?.();
   activePolicyFingerprints.set(scope, flow.policy.policyFingerprint);
   // The agent now holds everything up to this batch; the next run catches up
   // from here. p2p scopes never read it back, so they don't keep one.
@@ -3577,7 +3667,8 @@ async function runTakenBatch(
       // keeps a ledger: pick it up again from the ledger, the owner's only.
       const killed = run.runTerminal === 'error' && isKilledExit(run.runError);
       const shutdown = run.runTerminal === 'interrupted' && handle.stopCause === 'shutdown';
-      if (shutdown || (ownerRun && handle.ledger && killed)) {
+      // Not when the other machine of a pair took over: it resumes from its own copy.
+      if ((shutdown || (ownerRun && handle.ledger && killed)) && onDuty()) {
         if (resumeAttempt > MAX_INTERRUPT_RESUMES) {
           log.warn('auto-resume', 'interrupt-gave-up', { scope, attempts: resumeAttempt - 1 });
         } else {
@@ -3699,7 +3790,7 @@ function resumeChatType(msg: NormalizedMessage, mode: ChatMode): 'p2p' | 'group'
  */
 function interruptedResumeFor(
   rec: RunRecord,
-  reason: 'restart' | 'shutdown',
+  reason: 'restart' | 'shutdown' | 'moved',
   now: number = Date.now(),
 ): PendingResume | undefined {
   if (!rec.resumeAs) return undefined;
@@ -3725,7 +3816,7 @@ function interruptedResumeFor(
 async function resumeInterruptedRecords(
   autoResumer: AutoResumer,
   records: RunRecord[],
-  reason: 'restart' | 'shutdown',
+  reason: 'restart' | 'shutdown' | 'moved',
 ): Promise<Set<string>> {
   const resumed = new Set<string>();
   for (const rec of records) {
