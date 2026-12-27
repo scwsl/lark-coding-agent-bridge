@@ -24,9 +24,11 @@ export function bridgeTrees({ rootDir, profileDir }: Pick<AppPaths, 'rootDir' | 
   const profile = inHome(profileDir);
   return [
     { name: 'config', path: inHome(rootDir), only: ['/config.json'], state: 3_000 },
-    { name: 'state', path: profile, only: ['/*.json', '/kickoffs', '/holidays'], skip: [...OWN, ...RECORDS], state: 1_000 },
+    { name: 'state', path: profile, only: ['/*.json', '/holidays'], skip: [...OWN, ...RECORDS], state: 1_000 },
     { name: 'records', path: profile, only: RECORDS, skip: OWN, state: 30_000 },
     { name: 'logs', path: profile, only: LOGS },
+    // Left by scripts on either machine, picked up on the one on duty.
+    { name: 'kickoffs', path: profile, only: ['/kickoffs'], skip: ['*.tmp'], vital: true, spool: true },
   ];
 }
 

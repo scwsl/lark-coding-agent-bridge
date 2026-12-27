@@ -161,6 +161,7 @@ import {
   type PendingResume,
 } from './auto-resume';
 import { KickoffInbox, kickoffScope, type Kickoff } from './kickoff-inbox';
+import { placementOf, withoutMachine } from './machine-prefix';
 import { CardPatchHealth, instrumentCardPatches } from './card-patch-health';
 import { processAgentStream } from './agent-stream';
 import { createRunsMonitor } from './runs-monitor';
@@ -815,6 +816,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const kickoffs = deps.appPaths?.kickoffDir
     ? new KickoffInbox({
         dir: deps.appPaths.kickoffDir,
+        ...(deps.appPaths.profileDir ? { firedPath: join(deps.appPaths.profileDir, 'kickoffs-fired.json') } : {}),
         fire: async (kickoff) => {
           const access =
             kickoff.chatType === 'p2p'
@@ -2632,7 +2634,7 @@ async function submitBatchRun(
   const runSubmittedAt = Date.now();
   const unratedSize = (): SizeHint =>
     unratedSizeHint({
-      texts: batch.map((m) => m.content ?? ''),
+      texts: batch.map((m) => withoutMachine(m.content ?? '')),
       attachments: attachments.length,
       liveProcess: executor.hasLiveProcess(scope),
       ...(deps.profileDir
@@ -2673,6 +2675,7 @@ async function submitBatchRun(
     ...(firstMsg.senderName ? { actorName: firstMsg.senderName } : {}),
     ...(knowledgeDedupe ? { knowledge: knowledgeDedupe } : {}),
     ...(gate ? { gate } : {}),
+    ...(ownerRun && !gate && !runGuard ? { placement: placementOf(batch.map((m) => m.content ?? '')) } : {}),
     // 任务体量 does not depend on the rating: a pinned model, or 自动分级 off,
     // still sizes the run by its command and by whether it continues a conversation.
     ...(modelPin

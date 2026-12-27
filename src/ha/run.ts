@@ -3,6 +3,7 @@ import type { AppPaths } from '../config/app-paths';
 import type { ProfileConfig } from '../config/profile-schema';
 import type { AppConfig } from '../config/schema';
 import { resolveAppSecret } from '../config/secret-resolver';
+import { installElsewhere } from '../runtime/agent-runtime';
 import { installDuty, type StopMode } from '../runtime/duty';
 import type { HaConfig } from './config';
 import type { HaIntervals } from './controller';
@@ -15,6 +16,7 @@ import { Notices } from './notices';
 import { Pair } from './pair';
 import type { PeerRoutes } from './peer-link';
 import { PeerWatch } from './peer-watch';
+import { hostRuns, placeRuns, type RunTimes } from './runs/setup';
 import { BridgeDuty } from './service';
 import type { SyncIntervals } from './sync/engine';
 import { FileSync } from './sync/setup';
@@ -47,7 +49,7 @@ export interface PairStage {
   say?: (text: string) => void;
   /** More questions to answer. */
   routes?: PeerRoutes;
-  pace?: { tickMs?: number; timings?: HaTimings; intervals?: Partial<HaIntervals>; sync?: Partial<SyncIntervals> };
+  pace?: { tickMs?: number; timings?: HaTimings; intervals?: Partial<HaIntervals>; sync?: Partial<SyncIntervals>; runs?: RunTimes };
 }
 
 /**
@@ -62,7 +64,7 @@ export async function runPair(
   { say, home, routes, ...stage }: PairStage = {},
 ): Promise<{ pair: Pair; stop(): Promise<void> }> {
   const { rootDir, profile, profileDir } = appPaths;
-  const { sync: syncPace, ...pace } = stage.pace ?? {};
+  const { sync: syncPace, runs: runTimes, ...pace } = stage.pace ?? {};
   const api =
     stage.api ??
     new FeishuApi({
@@ -102,6 +104,25 @@ export async function runPair(
     dir: rootDir,
   });
   const { machine } = config;
+  const times = runTimes ? { times: runTimes } : {};
+  const placed =
+    engine && config.runs
+      ? placeRuns({ rules: config.runs, appPaths, engine, active: () => host.activity().active, ...(home ? { home } : {}), ...times })
+      : undefined;
+  const hosted =
+    config.role === 'standby'
+      ? hostRuns({
+          appPaths,
+          profileConfig,
+          ...(config.limits?.note ? { note: config.limits.note } : {}),
+          why: () => {
+            if (!pair.controller.mayReceive()) return '从机在当班';
+            const { ok, reason } = health.current();
+            return ok ? undefined : (reason ?? '从机状态不正常');
+          },
+          ...times,
+        })
+      : undefined;
   const startsDir = taskStartsDir(rootDir);
   const pair: Pair = new Pair({
     config,
@@ -122,12 +143,20 @@ export async function runPair(
         ...(config.role === 'primary' ? [new LaunchdTasks(startsDir, machine)] : []),
         ...(config.tasks ? [new DutyTasks({ listPath: config.tasks, startsDir, machine })] : []),
       ],
+      ...(hosted ? { hosted } : {}),
     }),
     rootDir,
     version,
     routes: {
       ...sync.routes,
-      details: () => ({ ...pair.controller.status(), ...pair.controller.details(), sync: sync.status() }),
+      ...hosted?.routes,
+      details: () => ({
+        ...pair.controller.status(),
+        ...pair.controller.details(),
+        sync: sync.status(),
+        ...(hosted ? { placed: hosted.count } : {}),
+        ...(placed ? { runs: { there: placed.sent.count, why: placed.sent.why() } } : {}),
+      }),
       ...routes,
     },
     intakes: sync.intakes,
@@ -135,9 +164,11 @@ export async function runPair(
   });
 
   installDuty(pair.controller);
+  if (placed) installElsewhere(placed.placing);
   health.start();
   await pair.start();
   await sync.start();
+  placed?.sent.start();
   const watch = new PeerWatch({
     trouble: () => pair.controller.peerTrouble(),
     relevant: () => config.role === 'primary' && pair.controller.phase === 'on',
@@ -153,8 +184,11 @@ export async function runPair(
     async stop() {
       clearInterval(watching);
       clearInterval(telling);
+      await hosted?.close('从机上的 bridge 在重启');
+      hosted?.stopTimer();
       // Stops the bridge, keeps the term: a restart takes it up again. The gate stays shut.
       await pair.stop();
+      placed?.sent.stop();
       await sync.stop();
       health.stop();
     },

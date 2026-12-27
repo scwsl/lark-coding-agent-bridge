@@ -33,6 +33,19 @@ describe('ha.json', () => {
     });
   });
 
+  it('reads which runs go to the standby: none unless it is said, by name only unless "auto" is on', () => {
+    expect(parseHaConfig(primary)).not.toHaveProperty('runs');
+    expect(parseHaConfig({ ...primary, runs: {} })?.runs).toEqual({ auto: false, busy: 2, max: 4, here: [], there: [] });
+    expect(parseHaConfig({ ...primary, runs: { auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'] } })?.runs).toEqual({
+      auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'],
+    });
+    for (const runs of [{ auto: 'yes' }, { busy: 0 }, { max: 1.5 }, { here: 'X' }, [], 'on']) {
+      expect(() => parseHaConfig({ ...primary, runs }), JSON.stringify(runs)).toThrow(/ha\.json/);
+    }
+    const { peer: _, ...rest } = primary;
+    expect(() => parseHaConfig({ ...rest, role: 'standby', runs: {} })).toThrow(/ha\.json/);
+  });
+
   it('does not start as a single machine when something is missing', async () => {
     for (const wrong of [{ role: 'boss' }, { machine: '' }, { board: { app: 'a' } }, { peer: undefined }, { role: 'standby' }, { limits: { jobs: 'x' } }, { witness: 3 }]) {
       expect(() => parseHaConfig({ ...primary, ...wrong }), JSON.stringify(wrong)).toThrow(/ha\.json/);

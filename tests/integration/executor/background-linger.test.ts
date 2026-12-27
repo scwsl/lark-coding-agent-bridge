@@ -17,6 +17,8 @@ class LiveRun implements AgentRun {
   readonly sent: string[] = [];
   stopped = false;
   inputClosed = false;
+  /** On the other machine. */
+  away = false;
   private readonly queue: AgentEvent[] = [];
   private wake: (() => void) | undefined;
   private exited = false;
@@ -53,6 +55,10 @@ class LiveRun implements AgentRun {
     if (this.inputClosed || this.exited) return false;
     this.sent.push(prompt);
     return true;
+  }
+
+  there(): boolean {
+    return this.away;
   }
 
   async stop(): Promise<void> {
@@ -333,6 +339,29 @@ describe('RunExecutor background tasks', () => {
     expect(live.stopped).toBe(true);
     expect(live.sent).toEqual([]);
     expect(h.agent.runs).toHaveLength(2);
+  });
+
+  it.each([
+    ['there', false, 2],
+    ['here', false, 1],
+    ['here', true, 2],
+    ['there', true, 1],
+    [undefined, true, 1],
+  ] as const)('asked for %s with the lingering process away: %s — %i process(es)', async (wanted, away, processes) => {
+    const h = harness();
+    const first = await h.executor.submit({ scopeId: 'chat-1', policy: policy() });
+    const live = h.agent.runs[0]!;
+    live.away = away;
+    live.emit({ type: 'system', sessionId: 'sess-1' }, { type: 'background', count: 1 }, done());
+    await collect(first.subscribe());
+    await until(() => h.activeRuns.isLingering('chat-1'));
+
+    const placement = { text: 'x', ...(wanted ? { wanted } : {}) };
+    await h.executor.submit({ scopeId: 'chat-1', policy: policy(), sessionId: 'sess-1', placement });
+    expect(h.agent.runs).toHaveLength(processes);
+    expect(live.stopped).toBe(processes === 2);
+    if (processes === 2) expect(h.agent.runs[1]!.opts.placement).toEqual(placement);
+    h.agent.runs.forEach((run) => run.exit());
   });
 
   it('tells whoever waits on the background work that a replacing process stopped it', async () => {

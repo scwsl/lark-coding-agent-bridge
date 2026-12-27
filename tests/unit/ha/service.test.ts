@@ -131,6 +131,35 @@ describe('BridgeDuty', () => {
     expect(log).toEqual(['start claude', 'extra on']);
   });
 
+  it('ends what it does for the other machine before it goes on duty, and takes work again after', async () => {
+    const log: string[] = [];
+    const hosted = { close: async (why: string) => void log.push(`close ${why}`), open: () => void log.push('open') };
+    const host = {
+      startProfile: async () => void log.push('start'),
+      shutdown: async () => void log.push('shutdown'),
+      activity: () => ({ active: 0, waiting: 0 }),
+    };
+    const { duty } = setup('standby', { hosted, host });
+    await duty.start({ epoch: 5, silent: true, silentMs: 1, first: true });
+    expect(log).toEqual(['close 从机要当班了', 'start']);
+    await duty.stop('handover');
+    expect(log.slice(2)).toEqual(['shutdown', 'open']);
+  });
+
+  it('takes work again when it could not go on duty after all', async () => {
+    const log: string[] = [];
+    const { duty } = setup('standby', {
+      hosted: { close: async () => void log.push('close'), open: () => void log.push('open') },
+      host: {
+        startProfile: async () => Promise.reject(new Error('no Feishu')),
+        shutdown: async () => {},
+        activity: () => ({ active: 0, waiting: 0 }),
+      },
+    });
+    await expect(duty.start({ epoch: 5, silent: true, silentMs: 1, first: true })).rejects.toThrow('no Feishu');
+    expect(log).toEqual(['close', 'open']);
+  });
+
   it('tells the owner in words that need no explanation', async () => {
     await put('runs.json', { a: { originMessageId: 'om_1' } });
     await put('pending.json', { s: { messages: [{}, {}] } });

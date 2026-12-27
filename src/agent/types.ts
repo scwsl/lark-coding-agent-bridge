@@ -115,6 +115,14 @@ export interface RunApprovals {
   }): Promise<{ decision: 'allow' | 'deny'; reason: string }>;
 }
 
+/** 派活: what the choice between the two machines of a pair goes by. */
+export interface RunPlacement {
+  /** What was asked for, in the person's own words. */
+  text: string;
+  /** The machine they named. */
+  wanted?: 'here' | 'there';
+}
+
 export interface AgentRunOptions {
   runId: string;
   prompt: string;
@@ -182,6 +190,8 @@ export interface AgentRunOptions {
   lateSizeHint?: Promise<SizeHint | undefined>;
   /** Runs of the same scheduled job share it: their past cost sizes the next one. */
   sizeKey?: string;
+  /** The run may go to the other machine of a pair. Without it, it stays on this one. */
+  placement?: RunPlacement;
 }
 
 export interface AgentRun {
@@ -189,6 +199,8 @@ export interface AgentRun {
   readonly events: AsyncIterable<AgentEvent>;
   /** OS pid of the agent process, for `/status`. Absent when not spawned. */
   readonly pid?: number;
+  /** Whether it is on the other machine of a pair right now. */
+  there?(): boolean;
   stop(): Promise<void>;
   /**
    * Wait up to `timeoutMs` for the agent process to exit on its own.

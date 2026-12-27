@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { log } from '../core/logger';
+import { JsonFile } from '../platform/json-file';
 import { mayStartWork } from '../runtime/duty';
 import { scopeKey } from './scope';
 
@@ -40,15 +42,31 @@ export interface KickoffInboxOptions {
   dir: string;
   /** Start the run. Errors are logged; the file is gone either way. */
   fire: (kickoff: Kickoff) => Promise<void>;
+  /**
+   * Remembers what was started: with two machines, a file consumed here may
+   * come back from the other one, or the other one takes over before it knows.
+   */
+  firedPath?: string;
+  now?: () => number;
   tickMs?: number;
 }
+
+/** The same file with the same content within this time is the same task. */
+const SAME_TASK_MS = 30 * 60_000;
 
 /** Picks up kickoff files and starts each task once. */
 export class KickoffInbox {
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
+  private readonly file: JsonFile;
+  private fired: Map<string, number> | undefined;
 
-  constructor(private readonly opts: KickoffInboxOptions) {}
+  constructor(private readonly opts: KickoffInboxOptions) {
+    this.file = new JsonFile(opts.firedPath, {
+      onLoadError: (err) => log.warn('kickoff', 'load-failed', { err: String(err) }),
+      onPersistError: (err) => log.warn('kickoff', 'persist-failed', { err: String(err) }),
+    });
+  }
 
   start(): void {
     if (this.timer) return;
@@ -91,6 +109,10 @@ export class KickoffInbox {
           log.warn('kickoff', 'malformed', { file: name });
           continue;
         }
+        if (!(await this.isNew(name, text))) {
+          log.warn('kickoff', 'started-before', { file: name });
+          continue;
+        }
         log.info('kickoff', 'fire', {
           file: name,
           chatId: kickoff.chatId,
@@ -107,6 +129,18 @@ export class KickoffInbox {
     } finally {
       this.ticking = false;
     }
+  }
+
+  private async isNew(name: string, text: string): Promise<boolean> {
+    const now = (this.opts.now ?? Date.now)();
+    this.fired ??= new Map(Object.entries(((await this.file.load()) ?? {}) as Record<string, number>));
+    for (const [key, at] of this.fired) if (now - at > SAME_TASK_MS) this.fired.delete(key);
+    const key = createHash('sha1').update(`${name}\n${text}`).digest('hex').slice(0, 16);
+    if (this.fired.has(key)) return false;
+    this.fired.set(key, now);
+    this.file.write(JSON.stringify(Object.fromEntries(this.fired)));
+    await this.file.flush();
+    return true;
   }
 }
 

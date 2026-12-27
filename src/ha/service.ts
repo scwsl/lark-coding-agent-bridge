@@ -41,6 +41,8 @@ export interface BridgeDutyDeps {
   notices: Pick<Notices, 'send'>;
   copy: StateCopy;
   extras?: readonly DutyExtra[];
+  /** Agent runs this machine does for the one on duty: over before it goes on duty itself. */
+  hosted?: { close(why: string): Promise<void>; open(): void };
   now?: () => number;
 }
 
@@ -58,9 +60,16 @@ export class BridgeDuty implements DutyService {
   }
 
   async start({ previous }: TakeoverInfo): Promise<void> {
-    const summary = parseSummary(previous?.summary);
-    if (summary) await applySummary(this.deps.profileDir, summary);
-    await this.deps.host.startProfile(this.deps.profile);
+    // What it was doing for the other machine is about to be done here, by the bot itself.
+    await this.deps.hosted?.close('从机要当班了');
+    try {
+      const summary = parseSummary(previous?.summary);
+      if (summary) await applySummary(this.deps.profileDir, summary);
+      await this.deps.host.startProfile(this.deps.profile);
+    } catch (err) {
+      this.deps.hosted?.open();
+      throw err;
+    }
     for (const extra of this.deps.extras ?? []) extra.start();
   }
 
@@ -69,6 +78,7 @@ export class BridgeDuty implements DutyService {
     if (mode === 'lost') this.deps.freezer.kill();
     await Promise.all((this.deps.extras ?? []).map((extra) => extra.stop(mode)));
     await this.deps.host.shutdown(mode);
+    this.deps.hosted?.open();
   }
 
   async handOff(): Promise<void> {

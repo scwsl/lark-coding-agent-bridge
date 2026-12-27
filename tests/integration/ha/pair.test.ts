@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAppPaths } from '../../../src/config/app-paths';
+import type { AgentEvent, AgentRun, AgentRunOptions } from '../../../src/agent/types';
 import type { ProfileConfig } from '../../../src/config/profile-schema';
 import type { AppConfig } from '../../../src/config/schema';
 import { parseHaConfig } from '../../../src/ha/config';
@@ -10,7 +11,9 @@ import { BaseBoard, FeishuApi } from '../../../src/ha/feishu';
 import { takeFirstTerm } from '../../../src/ha/first-term';
 import { loadHaMemory } from '../../../src/ha/memory';
 import { haStatePath } from '../../../src/ha/pair';
+import { callPeer } from '../../../src/ha/peer-link';
 import { runPair, type PairHost, type PairStage } from '../../../src/ha/run';
+import { createRuntimeAgent, installElsewhere } from '../../../src/runtime/agent-runtime';
 import { installDuty, type StopMode } from '../../../src/runtime/duty';
 import { FakeFeishu } from '../../helpers/fake-feishu';
 
@@ -38,6 +41,24 @@ createServer((socket) => {
 }).listen(here);
 `;
 
+/** Says where it runs and what it was asked; to `slow…` nothing more than that it has begun. Stays until its input ends. */
+const CLAUDE = `#!/usr/bin/env node
+const say = (line) => console.log(JSON.stringify(line));
+const at = process.argv.indexOf('--resume');
+const session_id = at < 0 ? 'session-' + process.pid : process.argv[at + 1];
+const where = process.env.LARK_CHANNEL_HOME.includes('/B/') ? 'm4' : 'main';
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { uuid, message: { content } } = JSON.parse(line);
+  const asked = typeof content === 'string' ? content : content.map((part) => part.text).join('');
+  const slow = asked.startsWith('slow');
+  say({ type: 'system', subtype: 'init', session_id, cwd: process.cwd(), model: 'm' });
+  say({ type: 'user', uuid, isReplay: true });
+  say({ type: 'assistant', session_id, message: { content: [{ type: 'text', text: '<' + where + '> ' + asked }] } });
+  if (slow) return setInterval(() => {}, 1000);
+  say({ type: 'result', subtype: 'success', is_error: false, session_id, result: 'ok' });
+}).on('close', () => process.exit(0));
+`;
+
 /** About a fiftieth of the real times. */
 const PACE: PairStage['pace'] = {
   tickMs: 20,
@@ -47,8 +68,13 @@ const PACE: PairStage['pace'] = {
     stableMs: [500], drainMs: 2_000, drainMaxMs: 4_000, handoverAbandonedMs: 1_800, unfitMs: 1_000,
   },
   sync: { stateMs: 100, filesMs: 200, retryMs: 200, markMs: 300 },
+  runs: {
+    sent: { keepMs: 100, freshMs: 600, lostMs: 3_000, retryMs: 50, stopMs: 500 },
+    hosted: { hostedMs: 2_400, freshMs: 600, aliveMs: 100, tickMs: 50, goneMs: 1_000 },
+  },
 };
 const PROFILE = '.lark-channel/profiles/claude';
+const CLAUDE_PROFILE = { agentKind: 'claude' } as ProfileConfig;
 
 let root: string;
 let feishu: FakeFeishu;
@@ -62,8 +88,11 @@ beforeEach(() => {
   feishu = new FakeFeishu();
   down = join(root, 'down');
   mkdirSync(join(root, 'bin'));
-  writeFileSync(join(root, 'bin/ssh'), SSH);
-  chmodSync(join(root, 'bin/ssh'), 0o755);
+  for (const [name, script] of Object.entries({ ssh: SSH, claude: CLAUDE })) {
+    writeFileSync(join(root, 'bin', name), script);
+    chmodSync(join(root, 'bin', name), 0o755);
+  }
+  vi.stubEnv('HOME', join(root, 'home'));
   vi.stubEnv('PATH', `${join(root, 'bin')}:${process.env.PATH}`);
   vi.stubEnv('FAKE_SSH_DOWN', down);
 });
@@ -72,6 +101,7 @@ afterEach(async () => {
   running.clear();
   serving.clear();
   installDuty(undefined);
+  installElsewhere(undefined);
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -89,8 +119,10 @@ class Bot implements PairHost {
   readonly log: string[] = [];
   active = 0;
   onStop = () => {};
+  onStart = async () => {};
   constructor(private readonly machine: string) {}
   async startProfile() {
+    await this.onStart();
     this.log.push('start');
     serving.add(this.machine);
     expect([...serving]).toEqual([this.machine]);
@@ -115,14 +147,14 @@ async function start(machine: 'main' | 'm4') {
   mkdirSync(appPaths.profileDir, { recursive: true });
   const config = parseHaConfig({
     enabled: true, machine, role: primary ? 'primary' : 'standby', labels: { main: '主机', m4: '从机' }, board: { app: 'a', table: 't' }, witness: 'om_1',
-    ...(primary ? { peer: { ssh: 'user@standby', identity: '/none' } } : {}),
+    ...(primary ? { peer: { ssh: 'user@standby', identity: '/none' }, runs: {} } : {}),
   })!;
   const bot = new Bot(machine);
   const said: string[] = [];
   const half = await runPair(
     config,
     bot,
-    { cfg: { accounts: { app: { tenant: 'feishu', id: 'a' } } } as AppConfig, profileConfig: { agentKind: 'codex' } as ProfileConfig, appPaths, version: '1' },
+    { cfg: { accounts: { app: { tenant: 'feishu', id: 'a' } } } as AppConfig, profileConfig: CLAUDE_PROFILE, appPaths, version: '1' },
     { api: api(), home, say: (text) => said.push(text), pace: PACE },
   );
   running.add(half);
@@ -136,6 +168,29 @@ async function start(machine: 'main' | 'm4') {
       running.delete(half);
       await half.stop();
     },
+  };
+}
+
+/** A run of the bot on the primary. */
+function ask(opts: Partial<AgentRunOptions>) {
+  const agent = createRuntimeAgent(CLAUDE_PROFILE, resolveAppPaths({ rootDir: join(root, 'A/.lark-channel') }));
+  const events: AgentEvent[] = [];
+  let run: AgentRun | undefined;
+  const options: AgentRunOptions = { runId: 'r', prompt: 'x', cwd: join(root, 'A/ws'), ...opts };
+  const over = (async () => {
+    await agent.prepareRun?.(options);
+    run = agent.run(options);
+    for await (const event of run.events) {
+      events.push(event);
+      if (event.type === 'done') run.endInput?.();
+    }
+  })();
+  return {
+    over,
+    events,
+    run: () => run,
+    text: () => events.map((event) => (event.type === 'text' ? event.delta : '')).join(''),
+    sessionId: () => events.map((event) => (event.type === 'system' ? event.sessionId : undefined)).filter(Boolean).at(-1),
   };
 }
 const init = () => takeFirstTerm(board(), loadHaMemory(haStatePath(join(root, 'A/.lark-channel')), () => {}), 'main');
@@ -233,4 +288,87 @@ describe('two machines, one bot', () => {
     expect(m4.bot.log).toEqual([]);
     expect(main.bot.log).toEqual(['start']);
   }, 60_000);
+
+  describe('with both at work', () => {
+    async function both() {
+      put('A/.lark-channel/ha-sync.json', { trees: [{ name: 'ws', path: 'ws' }] });
+      put('A/ws/notes.md', 'x');
+      await init();
+      const [main, m4] = [await start('main'), await start('m4')];
+      // Both halves live in this process; the runs below are the primary's.
+      installDuty(main.controller);
+      const status = async () => ({
+        main: await callPeer<{ runs: { there: number; why?: string } }>(join(root, 'A/.lark-channel/ha.sock'), 'details'),
+        m4: await callPeer<{ placed: number }>(join(root, 'B/.lark-channel/ha.sock'), 'details'),
+      });
+      await vi.waitFor(async () => expect((await status()).main.runs).toEqual({ there: 0 }), { timeout: 15_000, interval: 50 });
+      return { main, m4, status };
+    }
+
+    it('a run is done on the standby, its conversation goes on there, and comes back when asked to', async () => {
+      const { main } = await both();
+      const first = ask({ prompt: 'hello', placement: { text: 'hello', wanted: 'there' } });
+      await first.over;
+      expect(first.text()).toBe('<m4> hello');
+      expect(first.events.at(-1)).toMatchObject({ type: 'done', terminationReason: 'normal' });
+      const sessionId = first.sessionId()!;
+
+      const next = ask({ prompt: 'more', sessionId, placement: { text: 'more' } });
+      await next.over;
+      expect(next.text()).toBe('<m4> more');
+
+      const back = ask({ prompt: 'here now', sessionId, placement: { text: 'here now', wanted: 'here' } });
+      await back.over;
+      expect(back.text()).toMatch(/^<main> \[bridge\] 从这条消息起，这个会话改在主机上处理[\s\S]*\nhere now$/);
+      const stays = ask({ prompt: 'and on', sessionId, placement: { text: 'and on' } });
+      await stays.over;
+      expect(stays.text()).toBe('<main> and on');
+      expect(main.said).toEqual([]);
+    }, 60_000);
+
+    it('the standby is cut off in the middle: the primary goes on with it once nothing over there can be at it any more', async () => {
+      const { status } = await both();
+      const task = ask({ prompt: 'slow task', placement: { text: 'slow task', wanted: 'there' } });
+      await eventually(() => task.text() === '<m4> slow task');
+      expect(task.run()?.there?.()).toBe(true);
+      expect(await status()).toMatchObject({ main: { runs: { there: 1 } }, m4: { placed: 1 } });
+      writeFileSync(down, '');
+      await eventually(() => task.text().includes('<main>'));
+      expect((await status()).m4.placed).toBe(0);
+      await task.over;
+      expect(task.text()).toMatch(/<main> \[bridge\] 这条消息刚才派给另一台机器[\s\S]*slow task$/);
+      expect(task.events).toContainEqual(expect.objectContaining({ type: 'account', note: expect.stringContaining('从机失联') }));
+
+      const next = ask({ prompt: 'x', placement: { text: 'x', wanted: 'there' } });
+      await next.over;
+      expect(next.text()).toBe('<main> x');
+      expect(next.events).toContainEqual(expect.objectContaining({ type: 'account', note: expect.stringContaining('从机现在接不了') }));
+    }, 60_000);
+
+    it('the standby has to go on duty: what it does for the primary is over before', async () => {
+      const { main, m4 } = await both();
+      const task = ask({ prompt: 'slow task', placement: { text: 'slow task', wanted: 'there' } });
+      await eventually(() => task.text() === '<m4> slow task');
+      m4.bot.onStart = async () => {
+        expect((await callPeer<{ placed: number }>(join(root, 'B/.lark-channel/ha.sock'), 'details')).placed).toBe(0);
+      };
+      expect(main.controller.requestSwitch('manual')).toMatchObject({ ok: true });
+      await eventually(() => serving.has('m4'));
+      await task.over;
+      expect(task.text()).toBe('<m4> slow task');
+      expect(task.events.at(-1)).toMatchObject({ type: 'done', terminationReason: 'interrupted' });
+    }, 60_000);
+
+    it('a task left for the bot on the standby is picked up on the primary, and does not come back', async () => {
+      await both();
+      for (const name of ['k1', 'k2']) {
+        put(`B/${PROFILE}/kickoffs/${name}.json`, { name });
+        await eventually(() => get(`A/${PROFILE}/kickoffs/${name}.json`));
+        rmSync(join(root, `A/${PROFILE}/kickoffs/${name}.json`));
+        await eventually(() => !get(`B/${PROFILE}/kickoffs/${name}.json`));
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        expect(get(`A/${PROFILE}/kickoffs/${name}.json`)).toBeUndefined();
+      }
+    }, 60_000);
+  });
 });

@@ -93,6 +93,8 @@ export interface StartRunFlowInput {
    */
   /** See AgentRunOptions.sizeKey: runs of one scheduled job share it. */
   sizeKey?: string;
+  /** See AgentRunOptions.placement. */
+  placement?: SubmitRunInput['placement'];
   pickLevel?: (
     resumeFrom: string | undefined,
   ) => Promise<{ model?: string; effort?: EffortLevel; sizeHint?: SizeHint; lateSizeHint?: Promise<SizeHint | undefined> } | undefined>;
@@ -258,6 +260,7 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
       ...(level?.sizeHint ? { sizeHint: level.sizeHint } : {}),
       ...(level?.lateSizeHint ? { lateSizeHint: level.lateSizeHint } : {}),
       ...(input.sizeKey ? { sizeKey: input.sizeKey } : {}),
+      ...(input.placement ? { placement: input.placement } : {}),
       // Adapters without subagents (Codex) ignore it.
       ...(input.profileConfig.preferences.subagentModel ? { subagentModel: input.profileConfig.preferences.subagentModel } : {}),
       actor: { id: input.scope.actorId, ...(input.actorName ? { name: input.actorName } : {}) },

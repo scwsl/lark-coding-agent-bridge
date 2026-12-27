@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HaRole } from './controller';
+import type { RunRules } from './runs/placing';
 
 /**
  * `~/.lark-channel/ha.json`: makes this machine one half of a pair. Belongs
@@ -30,6 +31,8 @@ export interface HaConfig {
   tasks?: string;
   /** How the primary reaches the standby. Only on the primary. */
   peer?: PeerAddress;
+  /** 派活: which runs the primary has the standby do. Left out: none. Only on the primary. */
+  runs?: RunRules;
 }
 
 export interface PeerAddress {
@@ -64,6 +67,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
   const limits = value.limits === undefined ? undefined : object(value.limits, 'ha.json: limits');
   if (role === 'primary' && !peer) throw new Error('ha.json: the primary needs "peer"');
   if (role === 'standby' && peer) throw new Error('ha.json: only the primary has a "peer"');
+  if (role === 'standby' && value.runs !== undefined) throw new Error('ha.json: "runs" is for the primary; the standby does what it is given');
   if (role === 'primary' && value.tasks !== undefined) throw new Error('ha.json: "tasks" is for the standby; the primary has launchd');
   return {
     machine: string(value.machine, 'machine'),
@@ -77,7 +81,19 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
     ...(value.tasks === undefined ? {} : { tasks: home(string(value.tasks, 'tasks')) }),
     ...(limits ? { limits: { jobs: strings(limits.jobs, 'limits.jobs'), accounts: strings(limits.accounts, 'limits.accounts'), ...optional(limits, 'note') } } : {}),
     ...(peer ? { peer: { ssh: string(peer.ssh, 'peer.ssh'), identity: home(string(peer.identity, 'peer.identity')) } } : {}),
+    ...(value.runs === undefined ? {} : { runs: runRules(object(value.runs, 'ha.json: runs')) }),
   };
+}
+
+function runRules(value: Record<string, unknown>): RunRules {
+  const { auto = false } = value;
+  if (typeof auto !== 'boolean') throw new Error('ha.json: runs.auto is true or false');
+  const count = (key: string, otherwise: number): number => {
+    const n = value[key] ?? otherwise;
+    if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`ha.json: runs.${key} must be a positive whole number`);
+    return n as number;
+  };
+  return { auto, busy: count('busy', 2), max: count('max', 4), here: strings(value.here, 'runs.here'), there: strings(value.there, 'runs.there') };
 }
 
 function optional<K extends string>(value: Record<string, unknown>, key: K): { [P in K]?: string } {

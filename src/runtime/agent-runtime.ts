@@ -1,6 +1,7 @@
 import { claudeAccountPool } from '../agent/claude/accounts';
 import { log } from '../core/logger';
 import { ClaudeAdapter } from '../agent/claude/adapter';
+import type { ClaudeElsewhere } from '../agent/claude/elsewhere';
 import { CodexAdapter } from '../agent/codex/adapter';
 import type { LarkChannelEnvContext } from '../agent/lark-channel-env';
 import { AgentPreflightError, type AgentAvailability } from '../agent/preflight';
@@ -45,10 +46,20 @@ interface AdapterFactoryContext {
   larkChannel: LarkChannelEnvContext | undefined;
 }
 
+let elsewhere: ClaudeElsewhere | undefined;
+
+/** 派活: lets the runs of every adapter made from now on go to the other machine of a pair. */
+export function installElsewhere(next: ClaudeElsewhere | undefined): void {
+  elsewhere = next;
+}
+
 /** One adapter constructor per agent kind; see src/agent/registry.ts for adding one. */
 const ADAPTER_FACTORIES: Record<AgentKind, (profileConfig: ProfileConfig, ctx: AdapterFactoryContext) => AgentAdapter> = {
-  claude: (_profileConfig, ctx) =>
-    new ClaudeAdapter({ larkChannel: ctx.larkChannel, accounts: claudeAccountPool(ctx.profileDir) }),
+  claude: (_profileConfig, ctx) => {
+    const adapter = new ClaudeAdapter({ larkChannel: ctx.larkChannel, accounts: claudeAccountPool(ctx.profileDir) });
+    adapter.setElsewhere(elsewhere);
+    return adapter;
+  },
   codex: (profileConfig, ctx) => {
     const codex = profileConfig.codex;
     if (!codex?.binaryPath) {

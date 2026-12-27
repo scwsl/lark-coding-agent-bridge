@@ -32,6 +32,8 @@ export interface SentRunsDeps {
   readContext(file: string): RunContext | undefined;
   /** The conversation has a process over there now. */
   onSession?(sessionId: string): void;
+  /** From here on it is continued on this machine. */
+  onHome?(sessionId: string): void;
   clock?: HaClock;
   times?: Partial<SentTimes>;
   /** Greater in every later process than in all before. */
@@ -266,6 +268,10 @@ export class SentRun implements AgentRun {
     return this.local?.pid;
   }
 
+  there(): boolean {
+    return !this.local;
+  }
+
   async stop(): Promise<void> {
     this.stopping = true;
     if (this.local) return this.local.stop();
@@ -344,7 +350,7 @@ export class SentRun implements AgentRun {
   private async drive(): Promise<void> {
     let opts = this.opts;
     for (;;) {
-      const ending = await this.there(opts);
+      const ending = await this.process(opts);
       this.deaf = true;
       this.sent.forget(this.id, this.sessionId, ending.kind !== 'lost');
       this.id = '';
@@ -366,7 +372,7 @@ export class SentRun implements AgentRun {
   }
 
   /** One process on the other machine, from start to end. */
-  private async there(opts: AgentRunOptions): Promise<Ending> {
+  private async process(opts: AgentRunOptions): Promise<Ending> {
     const id = randomUUID();
     this.id = id;
     this.arrived = 0;
@@ -522,13 +528,13 @@ export class SentRun implements AgentRun {
     // Without duty the other machine has taken over everything, this run included.
     if (!(await this.deps.dutySettled()) || this.stopping) return this.interrupted();
     if (ending.kind === 'refused') {
-      this.onBack();
+      this.comeHome();
       this.account(`从机这次接不了（${ending.why}），在主机处理`);
       return this.goOn(opts, false);
     }
     // Between two turns, with nothing going on in the background: nothing is left to do.
     if (this.own && !this.midOwn && this.background === 0) return;
-    this.onBack();
+    this.comeHome();
     this.account(backNote(ending));
     const sessionId = this.sessionId && this.opts.cwd && this.deps.resumable(this.sessionId, this.opts.cwd) ? this.sessionId : undefined;
     const { sessionId: _old, ...fresh } = opts;
@@ -545,6 +551,11 @@ export class SentRun implements AgentRun {
     const next = this.unread.filter((input) => input.preview === undefined).at(-1);
     const supplements = this.unread.filter((input) => input.preview !== undefined).map((input) => input.prompt);
     return this.goOn({ ...base, prompt: backPrompt(next?.prompt ?? this.prompt, ending, { supplements, subagents: this.background > 0 }) }, false);
+  }
+
+  private comeHome(): void {
+    this.onBack();
+    if (this.sessionId) this.deps.onHome?.(this.sessionId);
   }
 
   private account(note: string): void {

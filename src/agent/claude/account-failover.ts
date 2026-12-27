@@ -615,6 +615,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
     get pid() {
       return current.pid;
     },
+    there: () => current.there?.() ?? false,
     events: events(),
     stop: async () => {
       stopped = true;

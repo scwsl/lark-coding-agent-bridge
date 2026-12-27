@@ -81,6 +81,8 @@ export interface SubmitRunInput {
   lateSizeHint?: AgentRunOptions['lateSizeHint'];
   /** See AgentRunOptions.sizeKey. */
   sizeKey?: string;
+  /** See AgentRunOptions.placement. */
+  placement?: AgentRunOptions['placement'];
   nowait?: boolean;
   /** Told when the run has to wait for a free slot (see ProcessPool.acquire). */
   onPoolWait?: (wait: PoolWait) => void;
@@ -217,6 +219,7 @@ export class RunExecutor {
       ...(input.sizeHint ? { sizeHint: input.sizeHint } : {}),
       ...(input.lateSizeHint ? { lateSizeHint: input.lateSizeHint } : {}),
       ...(input.sizeKey ? { sizeKey: input.sizeKey } : {}),
+      ...(input.placement ? { placement: input.placement } : {}),
     };
     const compatKey = runCompatKey({ ...runOptions, gated: Boolean(input.gate) });
     const dimensions = {
@@ -238,11 +241,14 @@ export class RunExecutor {
     // already complete, so the new turn does not wait for it.
     if (previous && !previous.finishing) {
       const resumeTarget = input.sessionId ?? input.threadId;
+      const wanted = input.placement?.wanted;
       const compatible =
         previous.compatKey === compatKey &&
         !previous.finishing &&
         !previous.session.hasExited &&
         !previous.session.hasAttachedTurn &&
+        // Asked for by name: the other machine takes a new process.
+        (!wanted || (wanted === 'there') === (previous.session.run.there?.() ?? false)) &&
         (!resumeTarget || resumeTarget === previous.session.conversationId);
       if (compatible && previous.session.run.send) {
         const events = previous.session.attachTurn();

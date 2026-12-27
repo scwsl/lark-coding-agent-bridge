@@ -103,6 +103,28 @@ describe('KickoffInbox', () => {
     expect(fire).toHaveBeenCalledTimes(1);
   });
 
+  it('does not start a task again when its file comes back, even after a restart', async () => {
+    const dir = await inboxDir();
+    const firedPath = join(await inboxDir(), 'fired.json');
+    const fire = vi.fn(async () => {});
+    let now = 1_000_000;
+    const put = (prompt: string) => writeFile(join(dir, 'a.json'), JSON.stringify({ ...topic, prompt }));
+    const tick = () => new KickoffInbox({ dir, fire, firedPath, now: () => now }).tick();
+
+    await put('开始');
+    expect(await tick()).toBe(1);
+    await put('开始');
+    expect(await tick()).toBe(0);
+    expect(await readdir(dir)).toEqual([]);
+    // Another task under the same name is another task, and so is the same one much later.
+    await put('继续');
+    expect(await tick()).toBe(1);
+    now += 31 * 60_000;
+    await put('开始');
+    expect(await tick()).toBe(1);
+    expect(fire).toHaveBeenCalledTimes(3);
+  });
+
   it('is quiet when the directory does not exist yet', async () => {
     const dir = join(await inboxDir(), 'missing');
     expect(await new KickoffInbox({ dir, fire: vi.fn() }).tick()).toBe(0);

@@ -16,7 +16,7 @@ import { bridgeTrees, loadSyncList } from './trees';
 const SWEEP_MS = 6 * 3_600_000;
 
 export interface FileSyncOptions {
-  appPaths: Pick<AppPaths, 'rootDir' | 'profileDir' | 'mediaDir' | 'configFile'>;
+  appPaths: Pick<AppPaths, 'rootDir' | 'profileDir' | 'mediaDir' | 'kickoffDir' | 'configFile'>;
   /** The standby's address: this is the primary, which does the work. */
   peer?: PeerAddress;
   home?: string;
@@ -51,9 +51,9 @@ export class FileSync {
     this.mark = new SyncMark(join(rootDir, 'ha-synced.json'));
 
     // On the primary, files that are not the bridge's own may change at any time. The standby takes what it is given or nothing.
-    const [inProfile, inMedia] = [appPaths.profileDir, appPaths.mediaDir].map((dir) => `${relative(home, dir)}/`);
+    const [inProfile, inMedia, inKickoffs] = [appPaths.profileDir, appPaths.mediaDir, appPaths.kickoffDir].map((dir) => `${relative(home, dir)}/`);
     const configFile = relative(home, appPaths.configFile);
-    const own = (path: string): boolean => path === configFile || (path.startsWith(inProfile!) && !path.startsWith(inMedia!));
+    const own = (path: string): boolean => path === configFile || (path.startsWith(inProfile!) && !path.startsWith(inMedia!) && !path.startsWith(inKickoffs!));
     this.here = new LocalSide(home, (path) => mayReceive() || (peer !== undefined && path !== undefined && !own(path)));
 
     if (!peer) {

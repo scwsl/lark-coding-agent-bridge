@@ -20,6 +20,8 @@ export interface SyncTree extends TreeSpec {
   max?: number;
   /** Nothing works on the other machine without these, however long ago they were written. */
   vital?: boolean;
+  /** Files are left here to be picked up: that they are gone, all of them too, is what is supposed to happen. */
+  spool?: boolean;
 }
 
 export interface SyncIntervals {
@@ -258,6 +260,11 @@ export class SyncEngine {
     }
   }
 
+  /** Whether the directory (relative to home) is kept the same on both. */
+  covers(dir: string): boolean {
+    return this.files.some(({ tree }) => dir === tree.path || isBelow(dir, [tree.path]));
+  }
+
   /** When the bridge's state was last the same on both machines. */
   completeAt(): number | undefined {
     return this.stateAt;
@@ -380,7 +387,7 @@ export class SyncEngine {
   /** A side that has nothing left, or suddenly lacks a good part, lost its files rather than deleted them: give them back. */
   private distrust(both: Both): void {
     const { agreed, here, there, todo, unread } = both;
-    if (agreed.size === 0) return;
+    if (agreed.size === 0 || both.tree.spool) return;
     const gone = (side: Map<string, Entry>, other: Map<string, Entry>): string[] =>
       [...todo].filter((path) => !side.has(path) && agreed.get(path) && sameEntry(other.get(path), agreed.get(path)));
     const lost = (there.size === 0 || here.size === 0 ? [...agreed.paths()] : gone(there, here)).filter((path) => !isBelow(path, unread));
