@@ -78,6 +78,14 @@ describe('the first term', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ term: { epoch: 1, recordId: 'rec1' } });
   });
 
+  it('goes past a term that was given back', async () => {
+    const { feishu, board, memory } = setup();
+    await board.create({ epoch: 4, holder: 'm4', status: 'released', startedAt: 1, beat: 1, nonce: 'x', reason: '', summary: '' });
+    expect(await takeFirstTerm(board, memory, 'main')).toBeUndefined();
+    expect(feishu.top('任期')).toBe(5);
+    expect(memory).toMatchObject({ term: { epoch: 5, recordId: 'rec2' }, claim: { epoch: 5 } });
+  });
+
   it('leaves a board alone that is in use', async () => {
     const { feishu, board, memory } = setup();
     await board.create({ epoch: 9, holder: 'm4', status: 'on', startedAt: 1, beat: 1, nonce: 'x', reason: '', summary: '' });

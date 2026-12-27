@@ -3,16 +3,16 @@ import { currentTerm, type Board, type TermRecord } from './board';
 import type { HaMemory } from './controller';
 
 /**
- * Before the pair is started for the first time: gives this machine the first
- * term. Without it there would be nobody the first start could take over
- * from, and it would have to wait for silence.
+ * Before the pair is switched on: gives this machine the next term, as if it
+ * had been on duty all along. Its start then waits for nobody — not for
+ * silence, and not for the changes of a machine that is not up yet.
  *
- * @returns the latest row if there are any already; nothing is changed then.
+ * @returns the latest term if it was not given back; nothing is changed then.
  */
 export async function takeFirstTerm(board: Board, memory: HaMemory, machine: string, now = Date.now()): Promise<TermRecord | undefined> {
   const before = currentTerm(await board.read());
-  if (before) return before;
-  const [epoch, nonce] = [1, randomUUID()];
+  if (before?.status === 'on') return before;
+  const [epoch, nonce] = [(before?.epoch ?? 0) + 1, randomUUID()];
   // On disk before the request goes out (lease.ts, rule 5).
   memory.claim = { epoch, nonce };
   memory.save();
