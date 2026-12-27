@@ -237,8 +237,9 @@ export class SyncEngine {
   /**
    * These before everything else, on the connection that never carries much:
    * what a run on the other machine starts from, and what it leaves. Relative
-   * to home; a directory stands for all that is in it. Rejects when not all
-   * of it got there in time.
+   * to home; a directory stands for all that is in it, but for old files that
+   * are still on their way: in the first days that is most of them. Rejects
+   * when not all of it got there in time.
    */
   async hurry(way: 'push' | 'pull', paths: readonly string[], withinMs: number): Promise<void> {
     const { there } = this.deps;
@@ -248,7 +249,9 @@ export class SyncEngine {
     const until = this.now() + withinMs;
     for (;;) {
       await this.fileLooks.run(() => this.look(trees, there, true));
-      const copies = [...this.work(trees, 'both')].filter((work) => steps.includes(work.step) && asked(pathOf(work)));
+      const copies = [...this.work(trees, 'both')].filter(
+        (work) => steps.includes(work.step) && (paths.includes(pathOf(work)) || (asked(pathOf(work)) && !this.isAged(work))),
+      );
       const free = (work: Work): boolean => !this.busy.has(pathOf(work));
       let left = copies.length - copies.filter(free).length;
       for (const batch of batches(copies.filter(free))) left += await this.carryOut(batch, there);
@@ -417,13 +420,16 @@ export class SyncEngine {
       .finally(() => (this.drainingOld = undefined));
   }
 
-  private isOld({ both, path, step }: Work): boolean {
+  /** May wait: old, or big. */
+  private isOld(work: Work): boolean {
+    const { both, path, step } = work;
     if (step === 'drop-here' || step === 'drop-there') return false;
-    const [here, there] = [both.here.get(path), both.there.get(path)];
-    const changedAt = Math.max(here?.[1] ?? 0, there?.[1] ?? 0);
-    const links = (here && isLink(here)) || (there && isLink(there));
-    const aged = !both.tree.vital && this.now() - changedAt > RECENT_MS;
-    return !links && (aged || toCopy({ both, path, step }) > BIG);
+    const links = [both.here.get(path), both.there.get(path)].some((entry) => entry && isLink(entry));
+    return !links && (this.isAged(work) || toCopy(work) > BIG);
+  }
+
+  private isAged(work: Work): boolean {
+    return !work.both.tree.vital && this.now() - changedAt(work) > RECENT_MS;
   }
 
   /** The same file looked at once more; `undefined`: nothing to do any more. */

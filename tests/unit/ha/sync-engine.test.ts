@@ -576,6 +576,15 @@ describe('files that either machine may change', () => {
       expect(has('A', 'notes/talks/3.jsonl')).toBe(false);
     });
 
+    it('does not wait for the old files of a directory, only for one asked for by name', async () => {
+      const { engine } = await setup();
+      const days = Date.now() / 1000 - 5 * 24 * 3600;
+      for (const name of ['old', 'old-but-named', 'new']) put('A', `notes/${name}`, name);
+      for (const name of ['old', 'old-but-named']) utimesSync(abs('A', `notes/${name}`), days, days);
+      await engine.hurry('push', ['notes', 'notes/old-but-named'], 5_000);
+      expect(['old', 'old-but-named', 'new'].filter((name) => has('B', `notes/${name}`))).toEqual(['old-but-named', 'new']);
+    });
+
     it('says so when it could not be done in time', async () => {
       const { engine } = await setup();
       put('A', 'notes/secret', 'x');
