@@ -6,7 +6,7 @@ import type { PeerAddress } from '../config';
 import { haPeerSocketPath, haSocketPath, socketTunnel } from '../pair';
 import { callPeer, type PeerIntakes, type PeerRoutes, type Tunnel } from '../peer-link';
 import type { StateCopy } from '../service';
-import { CONFLICTS, SyncEngine } from './engine';
+import { CONFLICTS, SyncEngine, type SyncIntervals } from './engine';
 import { SyncMark } from './mark';
 import { remoteSide, sideRoutes } from './remote';
 import { LocalSide, TRASH } from './side';
@@ -19,9 +19,8 @@ export interface FileSyncOptions {
   appPaths: Pick<AppPaths, 'rootDir' | 'profileDir' | 'mediaDir' | 'configFile'>;
   /** The standby's address: this is the primary, which does the work. */
   peer?: PeerAddress;
-  /** Sockets of a drill have another name. */
-  name?: string;
   home?: string;
+  intervals?: Partial<SyncIntervals>;
   /** Whether the bridge's own files may be changed by the other machine: while it does not run here. */
   mayReceive: () => boolean;
 }
@@ -46,7 +45,7 @@ export class FileSync {
   }
 
   private constructor(opts: FileSyncOptions, trees: ConstructorParameters<typeof SyncEngine>[0]['trees']) {
-    const { appPaths, peer, name = 'ha', mayReceive, home = homedir() } = opts;
+    const { appPaths, peer, intervals, mayReceive, home = homedir() } = opts;
     const { rootDir } = appPaths;
     this.home = home;
     this.mark = new SyncMark(join(rootDir, 'ha-synced.json'));
@@ -65,8 +64,8 @@ export class FileSync {
     }
     this.routes = {};
     this.intakes = {};
-    const [direct, bulk] = [haPeerSocketPath(rootDir, name), haPeerSocketPath(rootDir, `${name}-bulk`)];
-    this.tunnel = socketTunnel(peer, bulk, haSocketPath(rootDir, name));
+    const [direct, bulk] = [haPeerSocketPath(rootDir), haPeerSocketPath(rootDir, 'ha-bulk')];
+    this.tunnel = socketTunnel(peer, bulk, haSocketPath(rootDir));
     this.engine = new SyncEngine({
       here: this.here,
       there: remoteSide(direct),
@@ -79,6 +78,7 @@ export class FileSync {
         await callPeer(direct, 'sync/mark', { at, ready });
       },
       ...(this.mark.at === undefined ? {} : { markedAt: this.mark.at }),
+      ...(intervals ? { intervals } : {}),
       log: (level, event, fields) => log[level]('ha-sync', event, fields),
     });
   }

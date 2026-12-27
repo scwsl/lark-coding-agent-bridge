@@ -151,7 +151,7 @@ describe('BridgeDuty', () => {
       copy: { fetch: async () => {}, deliver: async () => {}, completeAt: () => 0, takeConflicts: () => ['.occam/a.md'] },
     });
     primary.duty.notify({ type: 'took-back', previous: term() });
-    expect(primary.said[0]).toMatch(/^主机已恢复并接回值班。从机代班 约 45 分钟（\d\d:\d\d–\d\d:\d\d）。\n有 1 个文件两台都改过.*\n- \.occam\/a\.md$/s);
+    expect(primary.said[0]).toMatch(/^主机已恢复并接回值班。从机代班约 45 分钟（\d\d:\d\d–\d\d:\d\d）。\n有 1 个文件两台都改过.*\n- \.occam\/a\.md$/s);
     primary.duty.notify({ type: 'handing-over', reason: 'unfit: 模型接口连不上' });
     expect(primary.said[1]).toBe('主机现在做不了事（模型接口连不上），正在把值班交给从机。');
     // The standby giving duty back is told once, by the primary.

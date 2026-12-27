@@ -241,31 +241,35 @@ const ha = program.command('ha').description('Two machines hosting one bot (docs
 
 ha.command('status')
   .description('Show who is on duty and how this machine sees the other one')
-  .option('--drill', 'of a drill that is running')
-  .action(async (opts: { drill?: boolean }) => {
+  .option('--home <dir>', 'of the drill running there')
+  .action(async (opts: { home?: string }) => {
     await runHaStatus(opts);
   });
 
-ha.command('switch').description('Hand duty over to the other machine, or take it back').action(async () => {
-  await runHaSwitch();
-});
+ha.command('switch')
+  .description('Hand duty over to the other machine, or take it back')
+  .option('--home <dir>', 'in the drill running there')
+  .action(async (opts: { home?: string }) => {
+    await runHaSwitch(opts);
+  });
 
 ha.command('init')
-  .description('Give the first term to this machine, the primary')
+  .description('Give the next term to this machine, the primary, before the pair is switched on')
+  .option('--home <dir>', 'for a drill')
   .option('--table <id>', 'another table than the one in ha.json')
   .option('--profile <name>', 'profile whose app credentials to use')
-  .action(async (opts: { table?: string; profile?: string }) => {
+  .action(async (opts: { home?: string; table?: string; profile?: string }) => {
     await runHaInit(opts);
   });
 
 ha.command('drill')
-  .description('Run this half of the pair against a drill table, without the bot')
+  .description('Run this half of the pair for real, but without the bot and in a home directory of its own')
+  .requiredOption('--home <dir>', 'home directory of the drill, the same path on both machines')
   .requiredOption('--table <id>', 'Base table used instead of the real one')
   .option('--machine <name>', 'name on the board')
   .option('--witness <message>', 'message whose reactions serve as the second channel')
-  .option('--sync', 'also copy the files, from the primary to the standby')
   .option('--profile <name>', 'profile whose app credentials to use')
-  .action(async (opts: { table: string; machine?: string; witness?: string; sync?: boolean; profile?: string }) => {
+  .action(async (opts: { home: string; table: string; machine?: string; witness?: string; profile?: string }) => {
     await runHaDrill(opts);
   });
 

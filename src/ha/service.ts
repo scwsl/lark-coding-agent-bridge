@@ -129,7 +129,7 @@ export class BridgeDuty implements DutyService {
         if (role === 'standby') return `主机已把值班交给从机（${reasonText(event.previous?.reason)}）。主机恢复后会自动接回。`;
         const conflicts = this.deps.copy.takeConflicts();
         const { startedAt } = event.previous ?? {};
-        const span = startedAt ? `从机代班 ${minutes(this.now() - startedAt)}（${clock(startedAt)}–${clock(this.now())}）。` : '';
+        const span = startedAt ? `从机代班${minutes(this.now() - startedAt)}（${clock(startedAt)}–${clock(this.now())}）。` : '';
         return (
           `主机已恢复并接回值班。${span}` +
           (conflicts.length > 0

@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { log } from '../core/logger';
 import { listDescendants, signalAll } from '../agent/process-tree';
-import { psEnv, readChildLedgers, removeChildLedger, type ChildRecord } from '../platform/child-ledger';
+import { installChildLedger, psEnv, readChildLedgers, removeChildLedger, type ChildRecord } from '../platform/child-ledger';
 import { isAlive } from './registry';
 
 /** What `ps` says about a pid right now; undefined if it is gone. */
@@ -93,4 +94,22 @@ export async function reapOrphanAgentChildren(
     log.warn('agent-children', 'orphan-reaped', { ownerPid: r.ownerPid, pid: r.pid, command: r.command });
   }
   return reaped;
+}
+
+/**
+ * Before any run starts: stop agent processes a previous bridge process left
+ * running when it died without stopping them (§6 L3), then record ours.
+ */
+export async function startAgentChildLedger(rootDir: string): Promise<void> {
+  const dir = join(rootDir, 'agent-children');
+  try {
+    await reapOrphanAgentChildren(dir);
+  } catch (err) {
+    log.warn('agent-children', 'reap-failed', { err: String(err) });
+  }
+  try {
+    installChildLedger(dir);
+  } catch (err) {
+    log.warn('agent-children', 'install-failed', { err: String(err) });
+  }
 }
