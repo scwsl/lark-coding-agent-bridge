@@ -24,7 +24,7 @@ export interface StateCopy {
 /** Whatever else runs only on the machine on duty. */
 export interface DutyExtra {
   start(): void;
-  stop(): void | Promise<void>;
+  stop(mode: StopMode): void | Promise<void>;
 }
 
 export interface BridgeDutyDeps {
@@ -67,7 +67,7 @@ export class BridgeDuty implements DutyService {
   async stop(mode: StopMode): Promise<void> {
     // Before anything gets the chance to react to being stopped: the other machine is at it already.
     if (mode === 'lost') this.deps.freezer.kill();
-    await Promise.all((this.deps.extras ?? []).map((extra) => extra.stop()));
+    await Promise.all((this.deps.extras ?? []).map((extra) => extra.stop(mode)));
     await this.deps.host.shutdown(mode);
   }
 

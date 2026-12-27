@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, open, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -26,10 +27,7 @@ export async function writeFileAtomic(
   opts: AtomicWriteOptions = {},
 ): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = join(
-    dirname(path),
-    `.${basename(path)}.tmp-${process.pid}-${Date.now()}-${randomBytes(3).toString('hex')}`,
-  );
+  const tmp = temporaryName(path);
   try {
     const handle = await open(tmp, 'w', opts.mode ?? 0o600);
     try {
@@ -50,6 +48,22 @@ export async function writeFileAtomic(
     throw err;
   }
 }
+
+/** For a small file that has to be in place before going on: never half written, but not forced to disk either. */
+export function writeFileAtomicSync(path: string, data: string, mode = 0o600): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = temporaryName(path);
+  try {
+    writeFileSync(tmp, data, { mode });
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+const temporaryName = (path: string): string =>
+  join(dirname(path), `.${basename(path)}.tmp-${process.pid}-${Date.now()}-${randomBytes(3).toString('hex')}`);
 
 async function renameWithRetry(
   from: string,

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { log } from '../core/logger';
+import { writeFileAtomicSync } from './atomic-write';
 
 /**
  * Agent processes (claude / codex) this bridge process started and that are
@@ -85,10 +86,8 @@ function persist(): void {
   const ledger = installed;
   if (!ledger) return;
   const body = JSON.stringify({ children: [...ledger.children.values()] }, null, 2);
-  const tmp = `${ledger.file}.tmp`;
   try {
-    writeFileSync(tmp, `${body}\n`, { mode: 0o600 });
-    renameSync(tmp, ledger.file);
+    writeFileAtomicSync(ledger.file, `${body}\n`);
   } catch (err) {
     log.warn('child-ledger', 'persist-failed', { err: String(err) });
   }

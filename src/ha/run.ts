@@ -5,6 +5,7 @@ import type { AppConfig } from '../config/schema';
 import { resolveAppSecret } from '../config/secret-resolver';
 import { installDuty, type StopMode } from '../runtime/duty';
 import type { HaConfig } from './config';
+import { DutyFile } from './duty-file';
 import { FeishuApi } from './feishu';
 import { Freezer } from './freeze';
 import { Health } from './health';
@@ -13,6 +14,7 @@ import { Pair } from './pair';
 import { PeerWatch } from './peer-watch';
 import { BridgeDuty } from './service';
 import { FileSync } from './sync/setup';
+import { DutyTasks, LaunchdTasks, runningLaunchdTasks, taskStartsDir } from './tasks';
 
 /** Behind by more than this, the primary first catches up and only then asks for duty back. */
 const BEHIND_MS = 10 * 60_000;
@@ -71,6 +73,8 @@ export async function runPair(config: HaConfig, host: PairHost, { cfg, profileCo
     },
     dir: rootDir,
   });
+  const { machine } = config;
+  const startsDir = taskStartsDir(rootDir);
   const pair: Pair = new Pair({
     config,
     api,
@@ -79,10 +83,17 @@ export async function runPair(config: HaConfig, host: PairHost, { cfg, profileCo
       profile,
       profileDir,
       role: config.role,
-      freezer: new Freezer(() => [pair.tunnel?.pid, sync.tunnel?.pid]),
+      freezer: new Freezer(
+        () => [pair.tunnel?.pid, sync.tunnel?.pid],
+        () => (config.role === 'primary' ? runningLaunchdTasks(startsDir, machine) : []),
+      ),
       health,
       notices,
       copy: sync.copy,
+      extras: [
+        ...(config.role === 'primary' ? [new LaunchdTasks(startsDir, machine)] : []),
+        ...(config.tasks ? [new DutyTasks({ listPath: config.tasks, startsDir, machine })] : []),
+      ],
     }),
     rootDir,
     version,
@@ -103,10 +114,14 @@ export async function runPair(config: HaConfig, host: PairHost, { cfg, profileCo
     send: (text) => void notices.send(text),
   });
   const watching = setInterval(() => watch.tick(), 30_000);
+  const dutyFile = new DutyFile(rootDir, machine, () => pair.controller.remainingMs());
+  dutyFile.tick();
+  const telling = setInterval(() => dutyFile.tick(), 1_000);
 
   return {
     async stop() {
       clearInterval(watching);
+      clearInterval(telling);
       // Stops the bridge, keeps the term: a restart takes it up again. The gate stays shut.
       await pair.stop();
       await sync.stop();

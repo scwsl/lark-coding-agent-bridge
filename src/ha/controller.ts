@@ -275,6 +275,11 @@ export class HaController implements DutySource {
     return this.phaseNow;
   }
 
+  /** How long this machine may go on acting without another renewal. */
+  remainingMs(): number {
+    return Math.max(0, this.lease.remainingMs());
+  }
+
   /** Answered over the direct link and to `ha status`. */
   status(): PeerStatus {
     const top = this.board?.top;

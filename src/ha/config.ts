@@ -26,6 +26,8 @@ export interface HaConfig {
   probe?: string;
   /** What this machine cannot do: jobs it leaves to the other one, subscription accounts it has no login for, and what its agents are told. */
   limits?: { jobs: string[]; accounts: string[]; note?: string };
+  /** Scheduled scripts to run while on duty (tasks.ts); on the primary, launchd has them. Only on the standby. */
+  tasks?: string;
   /** How the primary reaches the standby. Only on the primary. */
   peer?: PeerAddress;
 }
@@ -62,6 +64,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
   const limits = value.limits === undefined ? undefined : object(value.limits, 'ha.json: limits');
   if (role === 'primary' && !peer) throw new Error('ha.json: the primary needs "peer"');
   if (role === 'standby' && peer) throw new Error('ha.json: only the primary has a "peer"');
+  if (role === 'primary' && value.tasks !== undefined) throw new Error('ha.json: "tasks" is for the standby; the primary has launchd');
   return {
     machine: string(value.machine, 'machine'),
     role,
@@ -71,6 +74,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
     ...optional(value, 'owner'),
     ...optional(value, 'journal'),
     ...optional(value, 'probe'),
+    ...(value.tasks === undefined ? {} : { tasks: home(string(value.tasks, 'tasks')) }),
     ...(limits ? { limits: { jobs: strings(limits.jobs, 'limits.jobs'), accounts: strings(limits.accounts, 'limits.accounts'), ...optional(limits, 'note') } } : {}),
     ...(peer ? { peer: { ssh: string(peer.ssh, 'peer.ssh'), identity: home(string(peer.identity, 'peer.identity')) } } : {}),
   };

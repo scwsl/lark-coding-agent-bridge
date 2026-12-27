@@ -28,6 +28,7 @@ import type { UiServerHandle } from '../../ui/types';
 import { Supervisor } from '../../app/supervisor';
 import { git } from '../../git/exec';
 import { loadHaConfig } from '../../ha/config';
+import { removeDutyFile } from '../../ha/duty-file';
 import { runPair } from '../../ha/run';
 import { bridgeRoot } from '../../policy/owner-guard';
 import { acquireHostLock } from '../../runtime/host-lock';
@@ -167,6 +168,7 @@ async function runClassic(opts: StartOptions): Promise<void> {
   configureLogger({ logsDir: appPaths.logsDir });
   const ha = await loadHaConfig(appPaths.rootDir);
   const haLock = ha ? await acquireHaLock(appPaths) : undefined;
+  if (!ha) removeDutyFile(appPaths.rootDir);
   await startAgentChildLedger(appPaths.rootDir);
   await loadTelemetryAdapter({
     version: pkg.version,

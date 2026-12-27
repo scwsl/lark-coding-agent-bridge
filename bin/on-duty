@@ -1,0 +1,43 @@
+#!/bin/bash
+# on-duty [--wait] <command…>
+#
+# Two machines share the bot, and a scheduled script that acts for it belongs
+# on the one on duty. In front of the command of a launch agent, this runs it
+# if that is this machine, and leaves it to the other one if not (see
+# src/ha/tasks.ts). Without a second machine it is as if it were not there.
+#
+# --wait  for KeepAlive agents, which launchd starts again at once: stay and
+#         wait for duty instead of ending.
+
+wait=
+if [ "$1" = --wait ]; then wait=1; shift; fi
+root="${LARK_CHANNEL_HOME:-$HOME/.lark-channel}"
+label="$XPC_SERVICE_NAME"
+# After waking up it takes a while until it is clear who is on duty.
+tries=120
+
+while [ -f "$root/ha-duty" ]; do
+  state='' until=0 at=0 machine=''
+  read -r state until at machine < "$root/ha-duty"
+  now=$(date +%s)
+  if [ "$state" = on ] && [ "$now" -lt "${until:-0}" ]; then
+    case "$label" in
+      '' | 0 | application.*) ;; # by hand
+      *)
+        mkdir -p "$root/ha-ran"
+        tmp="$root/ha-ran/.$label.tmp-$$"
+        # The command keeps this process' number.
+        echo "$machine $now $$ $(LC_ALL=C ps -o lstart= -p $$)" > "$tmp" && mv -f "$tmp" "$root/ha-ran/$label"
+        ;;
+    esac
+    exec "$@"
+  fi
+  if [ -z "$wait" ]; then
+    # It is the other machine: the command runs there.
+    if [ "$state" = off ] && [ $((now - ${at:-0})) -lt 60 ]; then exit 0; fi
+    tries=$((tries - 1))
+    if [ "$tries" -le 0 ]; then exit 0; fi
+  fi
+  sleep "${ON_DUTY_POLL:-5}"
+done
+exec "$@"

@@ -32,12 +32,12 @@ async function family(): Promise<{ root: number; parent: number; child: number }
 describe('Freezer', () => {
   it('stops everything below, lets it go on, and spares what is needed to find out', async () => {
     const { root, child } = await family();
-    const freezer = new Freezer(() => [undefined], root);
+    const freezer = new Freezer(() => [undefined], undefined, root);
     freezer.freeze();
     await vi.waitFor(() => expect(stat(child)).toMatch(/^T/));
     freezer.thaw();
     await vi.waitFor(() => expect(stat(child)).toMatch(/^S/));
-    const sparing = new Freezer(() => [child], root);
+    const sparing = new Freezer(() => [child], undefined, root);
     sparing.freeze();
     expect(stat(child)).toMatch(/^S/);
     sparing.thaw();
@@ -45,8 +45,17 @@ describe('Freezer', () => {
 
   it('ends stopped processes without giving them another moment', async () => {
     const { root, parent, child } = await family();
-    const freezer = new Freezer(() => [], root);
+    const freezer = new Freezer(() => [], undefined, root);
     freezer.freeze();
+    freezer.kill();
+    await vi.waitFor(() => expect([stat(parent), stat(child)].every((s) => s === '' || s.startsWith('Z'))).toBe(true));
+  });
+
+  it('takes along what launchd started for the bot, the process itself included', async () => {
+    const { parent, child } = await family();
+    const freezer = new Freezer(() => [], () => [parent], 1_000_000);
+    freezer.freeze();
+    await vi.waitFor(() => expect([stat(parent), stat(child)]).toEqual([expect.stringMatching(/^T/), expect.stringMatching(/^T/)]));
     freezer.kill();
     await vi.waitFor(() => expect([stat(parent), stat(child)].every((s) => s === '' || s.startsWith('Z'))).toBe(true));
   });
