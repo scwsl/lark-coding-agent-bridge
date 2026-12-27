@@ -163,12 +163,12 @@ export function reduce(state: RunState, evt: AgentEvent): RunState {
     }
 
     case 'account': {
-      if (!evt.switchedFrom) return { ...state, sponsor: evt.label };
+      if (!evt.switchedFrom && !evt.note) return { ...state, sponsor: evt.label };
       // Moved to another account mid-task: say so where it happened, and drop
       // the refusal that caused it — the task goes on, it is not paused.
       const note: Block = {
         kind: 'text',
-        content: `🔄 **账户 ${evt.switchedFrom} ${evt.reason ?? '额度用尽'}，已切换到 ${evt.label} 继续**\n\n`,
+        content: `🔄 **${evt.note ?? `账户 ${evt.switchedFrom} ${evt.reason ?? '额度用尽'}，已切换到 ${evt.label} 继续`}**\n\n`,
         streaming: false,
         note: 'account',
       };

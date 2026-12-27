@@ -18,6 +18,10 @@ export interface AccountFailoverDeps {
   spawn(opts: AgentRunOptions, account: PickedAccount): AgentRun;
   /** The account's name for the card (the CLI's own login asks `claude auth status`). */
   labelOf(account: PickedAccount): Promise<string | undefined>;
+  /** Accounts the run cannot use where it is now (the other machine of a pair). */
+  without?(): ReadonlySet<string>;
+  /** Said on the card before anything else. */
+  note?: string;
   /** How long a refused attempt may take to exit before it is stopped. */
   exitWaitMs?: number;
 }
@@ -93,19 +97,22 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   const runId = opts.runId;
   const scheduler = deps.pool.scheduler;
   const start = startingSize(opts, scheduler);
+  const without = (): ReadonlySet<string> => deps.without?.() ?? new Set();
   const tracker = new SizeTracker(start.size, (size) => scheduler.reserveOf(size));
   let account: PickedAccount | undefined;
   // The run took its account by size, or kept its conversation's: the main one stays.
   let borrowed = false;
+  // Away from the main account only because it cannot be used where the run is: it stays the main one.
+  const besideMain = (): boolean => without().has(deps.pool.accounts()[0]?.id ?? '');
   if (cap) {
     // 课堂精练 runs are long: accounts that only take small runs come last —
     // but an account still under the cap beats one past it (pickReady, as in
     // `target`): `pick` would fall back to a past-the-line account first.
-    account = deps.pool.pickReady(deps.pool.tooBigFor('XL'), cap) ?? deps.pool.pick(undefined, cap);
+    account = deps.pool.pickReady(new Set([...without(), ...deps.pool.tooBigFor('XL')]), cap) ?? deps.pool.pick(without(), cap);
   } else {
-    const picked = deps.pool.pickFor(tracker.current, { reserveUsd: tracker.reserveUsd(), runId, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
+    const picked = deps.pool.pickFor(tracker.current, { reserveUsd: tracker.reserveUsd(), exclude: without(), runId, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
     account = picked.account;
-    borrowed = picked.borrow;
+    borrowed = picked.borrow || besideMain();
   }
   if (!account) throw new Error('no Claude account to run on');
   // A capped run (课堂精练) borrows an account; chats keep their main one.
@@ -150,11 +157,12 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   let finished = false;
 
   /**
-   * An account to move to, not in `exclude`. Chats go by size (账户调度;
+   * An account to move to, not in `from`. Chats go by size (账户调度;
    * `round` is the pool's own fallback), a capped run only to an account
    * below its cap.
    */
-  const target = (exclude: ReadonlySet<string>, round: 'ready' | 'runnable'): MoveTarget | undefined => {
+  const target = (from: ReadonlySet<string>, round: 'ready' | 'runnable'): MoveTarget | undefined => {
+    const exclude = new Set([...from, ...without()]);
     if (cap) {
       const to = deps.pool.pickReady(new Set([...exclude, ...deps.pool.tooBigFor('XL')]), cap) ?? deps.pool.pickReady(exclude, cap);
       return to ? { account: to, borrow: false } : undefined;
@@ -179,7 +187,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   /** The run is now on `to`. */
   const moveTo = (to: MoveTarget): void => {
     account = to.account;
-    borrowed = to.borrow;
+    borrowed = to.borrow || besideMain();
     scheduler.move(runId, to.account.id);
     promote(to.account.id);
   };
@@ -258,9 +266,9 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
     // A capped run (课堂精练) and a run that took its account by size
     // borrow it and do not follow.
     if (!cap && !borrowed) {
-      const main = deps.pool.accounts()[0];
+      const main = deps.pool.accounts().find((a) => !without().has(a.id));
       if (main && main.id !== on.id) {
-        const to = deps.pool.pickRunnable();
+        const to = deps.pool.pickRunnable(without());
         // Not onto an account that only takes smaller runs (maxTaskSize).
         if (to && to.id !== on.id && deps.pool.takesSize(to.id, tracker.current)) {
           return { to: { account: to, borrow: false }, reason: '已不是主账户' };
@@ -307,6 +315,7 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
   async function* attempts(): AsyncGenerator<AgentEvent> {
     let switchedFrom: string | undefined;
     let reason: string | undefined;
+    let note = deps.note;
     // The account event already went out (with the turn that announced the move).
     let announced = false;
     // The attempt starts with a turn of the process's own (a background failover).
@@ -317,16 +326,18 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
       tried.add(on.id);
       // With a single account the card's own Sponsor lookup is enough; don't
       // hold the first event up asking the CLI who is logged in.
-      const named = deps.pool.multi || switchedFrom !== undefined;
+      const named = deps.pool.multi || switchedFrom !== undefined || note !== undefined;
       const label = named ? ((await deps.labelOf(on).catch(() => undefined)) ?? on.label ?? on.id) : on.id;
-      if (named && !announced) {
+      if (note !== undefined || (named && !announced)) {
         yield {
           type: 'account',
           label,
           ...(switchedFrom ? { switchedFrom } : {}),
           ...(switchedFrom && reason ? { reason } : {}),
+          ...(note !== undefined ? { note } : {}),
         };
       }
+      note = undefined;
       announced = false;
 
       let refusal: RateLimitEvent | undefined;

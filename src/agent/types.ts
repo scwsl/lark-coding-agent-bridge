@@ -62,9 +62,10 @@ export type AgentEvent =
    * Which subscription account this run (or, after a failover, the rest of
    * it) is paid by — for the reply card's `Sponsor:` line. `switchedFrom` is
    * set when the bridge moved the run off another account; `reason` says why
-   * when it was not refused (e.g. it reached a switch line).
+   * when it was not refused (e.g. it reached a switch line). `note` is
+   * something else to say about where it runs (the other machine of a pair).
    */
-  | { type: 'account'; label: string; switchedFrom?: string; reason?: string }
+  | { type: 'account'; label: string; switchedFrom?: string; reason?: string; note?: string }
   | {
       /**
        * One turn's consumption. `inputTokens` is the whole prompt, the cached

@@ -28,12 +28,12 @@ export type QuotaProbe = (pool: ClaudeAccountPool, account: PickedAccount) => Pr
  */
 export async function refreshPickQuota(
   pool: ClaudeAccountPool,
-  opts: { cap?: LineCap; probe?: QuotaProbe; checkedAt: Map<string, number>; now?: () => number },
+  opts: { cap?: LineCap; exclude?: ReadonlySet<string>; probe?: QuotaProbe; checkedAt: Map<string, number>; now?: () => number },
 ): Promise<void> {
   const now = opts.now ?? Date.now;
   const probe = opts.probe ?? probeAccountQuota;
   for (let i = 0; i < MAX_PROBES_PER_RUN; i++) {
-    const account = pool.pick(undefined, opts.cap);
+    const account = pool.pick(opts.exclude, opts.cap);
     if (!account) return;
     // Its 5-hour window is over (so that one is empty) and the stagger opens
     // the next; a probe would open it now. The run itself may still.

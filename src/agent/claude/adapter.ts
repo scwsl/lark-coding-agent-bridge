@@ -22,6 +22,7 @@ import {
 } from '../types';
 import { claudeAccountName } from './account';
 import { runWithAccountFailover } from './account-failover';
+import type { ClaudeElsewhere, Placed } from './elsewhere';
 import { probeAccountQuota, refreshPickQuota } from './quota-probe';
 import type { ClaudeAccountPool, PickedAccount } from './accounts';
 import { shareProjectDir } from './project-dir';
@@ -53,6 +54,9 @@ export class ClaudeAdapter implements AgentAdapter {
   /** When each account's quota was last checked before a run (see refreshPickQuota). */
   private readonly quotaCheckedAt = new Map<string, number>();
   private readonly probeQuota: boolean;
+  private elsewhere: ClaudeElsewhere | undefined;
+  /** Where the runs that are about to start go. */
+  private readonly placed = new WeakMap<AgentRunOptions, Placed>();
 
   constructor(opts: ClaudeAdapterOptions = {}) {
     this.binary = opts.binary ?? 'claude';
@@ -64,11 +68,14 @@ export class ClaudeAdapter implements AgentAdapter {
   async prepareRun(opts?: AgentRunOptions): Promise<void> {
     // Pick up accounts added or removed since the last run.
     await this.accounts?.refresh();
+    const placed = opts && this.accounts ? await this.elsewhere?.place(opts) : undefined;
+    if (placed) this.placed.set(opts!, placed);
     // Then check that the account the run would get still has the room the
     // bridge last saw: its owner may have used it since.
     if (this.probeQuota && this.accounts?.multi) {
       await refreshPickQuota(this.accounts, {
         ...(opts?.accountLineCap ? { cap: opts.accountLineCap } : {}),
+        ...(placed?.there ? { exclude: placed.there.without() } : {}),
         probe: (pool, account) => probeAccountQuota(pool, account, this.binary),
         checkedAt: this.quotaCheckedAt,
       });
@@ -77,6 +84,11 @@ export class ClaudeAdapter implements AgentAdapter {
 
   setBotIdentity(identity: AgentBotIdentity): void {
     this.botIdentity = identity;
+  }
+
+  /** Lets runs go to the other machine of a pair (or, with `undefined`, no longer). */
+  setElsewhere(elsewhere: ClaudeElsewhere | undefined): void {
+    this.elsewhere = elsewhere;
   }
 
   async isAvailable(): Promise<boolean> {
@@ -98,18 +110,37 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     const pool = this.accounts;
     if (!pool) return this.spawnRun(opts, undefined);
-    return runWithAccountFailover(opts, {
+    const { there, prompt, note } = this.placed.get(opts) ?? {};
+    return runWithAccountFailover(prompt === undefined ? opts : { ...opts, prompt }, {
       pool,
-      spawn: (attemptOpts, account) => this.spawnRun(attemptOpts, account),
+      spawn: (attemptOpts, account) => {
+        const local = (localOpts: AgentRunOptions): AgentRun => this.spawnRun(localOpts, account);
+        return there ? there.spawn(attemptOpts, { account, identity: this.botIdentity, local }) : local(attemptOpts);
+      },
       // The CLI's own login shows the owner's label when one is set (`claude-account set default --label`),
       // and only falls back to the name `claude auth status` reports.
-      labelOf: (account) =>
-        account.env.CLAUDE_CODE_OAUTH_TOKEN || account.label ? Promise.resolve(account.label) : claudeAccountName(),
+      labelOf: async (account) => {
+        const label = account.env.CLAUDE_CODE_OAUTH_TOKEN || account.label ? account.label : await claudeAccountName();
+        return there ? `${label ?? account.id}${there.suffix()}` : label;
+      },
+      ...(there ? { without: () => there.without() } : {}),
+      ...(note ? { note } : {}),
     });
   }
 
+  /**
+   * One process on exactly this account, for the machine of the pair that
+   * chose it: no picking, no moving to another one.
+   */
+  async spawnOn(opts: AgentRunOptions, accountId: string, identity: AgentBotIdentity | undefined): Promise<AgentRun> {
+    await this.accounts?.refresh();
+    const account = this.accounts?.accounts().find((a) => a.id === accountId);
+    if (!account) throw new Error(`no such Claude account here: ${accountId}`);
+    return this.spawnRun(opts, account, identity);
+  }
+
   /** One claude process, on `account` (undefined: the CLI's own login, untouched). */
-  private spawnRun(opts: AgentRunOptions, account: PickedAccount | undefined): AgentRun {
+  private spawnRun(opts: AgentRunOptions, account: PickedAccount | undefined, identity = this.botIdentity): AgentRun {
     if (!opts.cwd) {
       throw new Error('cwd is required for ClaudeAdapter.run');
     }
@@ -122,7 +153,7 @@ export class ClaudeAdapter implements AgentAdapter {
     // stream-json response. Pass the prompt via stdin and the appended system
     // prompt via a temp file (the same approach the Codex adapter uses) so no
     // special characters ever reach the shell.
-    const systemPromptFile = writeSystemPromptFile(buildBridgeSystemPrompt(this.botIdentity));
+    const systemPromptFile = writeSystemPromptFile(buildBridgeSystemPrompt(identity));
 
     // stdin stays open (`--input-format stream-json`) so mid-run supplements
     // can be fed in through `inject`; `--replay-user-messages` echoes each

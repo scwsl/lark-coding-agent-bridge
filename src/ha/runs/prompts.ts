@@ -1,0 +1,72 @@
+/**
+ * What the agent is told when a conversation or a half-done task changes
+ * machines (派活). The bridge knows what was lost on the way; the agent has to
+ * find out what had already taken effect.
+ */
+
+/** Why a run came back from the other machine. */
+export type BackReason =
+  /** No contact for so long that the run over there has ended itself. */
+  | { kind: 'lost' }
+  /** The other machine ended it. */
+  | { kind: 'cut'; why: string }
+  /** The agent itself said that it cannot be done there. */
+  | { kind: 'asked'; why: string };
+
+/** The agent's way of handing a task back; the last line of its answer. */
+export const TO_PRIMARY_MARKER = /\n*\[\[TO_PRIMARY:?\s*([^\]]*)\]\][ \t]*\s*$/;
+
+/** Added to what an agent run for the other machine is told about where it is. */
+export const HOSTED_NOTE =
+  '这一轮是主机派到从机来代跑的：主机在线，飞书消息由主机收发，你的回答由主机显示。' +
+  '这里做不了的事（没有凭据、连不上、需要主机上的程序或文件）不要绕，也不要请用户换个说法重发：' +
+  '把已经做到的部分写清楚，然后在回答的最后单独一行写 `[[TO_PRIMARY: 一句话原因]]`，主机会自动接着做。这一行用户看不到。';
+
+const CHECK_FIRST =
+  '先核对哪些事已经做过，再从中断的地方接着完成，不要重做：\n' +
+  '- 推送、PR、Jira、飞书消息和文档：先查现在的状态，已经有了就不要再发一遍；\n' +
+  '- 设备指令：先只查状态（`--status-only`），确认没有下发过才能下发；\n' +
+  '- 数据写入：先查目标现在的值；\n' +
+  '- 从机上写了但没提交的代码、放在 /tmp 的文件和后台进程，这台上没有。';
+
+const SUBAGENTS = '后台子任务也一起中断了：需要的话用 SendMessage 按原 agentId 恢复它们，不要重新派发。';
+
+export function backNote(reason: BackReason): string {
+  if (reason.kind === 'asked') return `从机做不了${reason.why ? `（${reason.why}）` : ''}，改由主机接着做`;
+  return reason.kind === 'lost' ? '从机失联，改由主机接着做' : `从机中断了这个任务（${reason.why}），改由主机接着做`;
+}
+
+/** A turn that was not finished over there, to be finished here. */
+export function backPrompt(original: string, reason: BackReason, more: { supplements: readonly string[]; subagents: boolean }): string {
+  return [
+    `[bridge] 这条消息刚才派给另一台机器（从机）处理，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '没做完就中断了'}。现在由主机接着做，已经做完的部分在上面的对话里${reason.kind === 'asked' ? '' : '（最后一小段可能没有传回来）'}。`,
+    CHECK_FIRST,
+    ...(more.subagents ? [SUBAGENTS] : []),
+    ...(more.supplements.length > 0 ? ['', '处理期间用户补充过（可能还没有看到）：', ...more.supplements] : []),
+    '',
+    '用户的原消息如下：',
+    '',
+    original,
+  ].join('\n');
+}
+
+/** The user's turn was over; what went on in the background over there was not. */
+export function backgroundBackPrompt(reason: BackReason): string {
+  return [
+    `[bridge] 这个会话在另一台机器（从机）上还有后台任务没跑完，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '那边中断了'}，现在由主机接着做。`,
+    CHECK_FIRST,
+    SUBAGENTS,
+    '做完后把结果告诉用户；已经没有要做的事，就用一句话说明。',
+  ].join('\n');
+}
+
+/** The next message of a conversation that was on the other machine until now. */
+export function movedPrompt(original: string, to: 'there' | 'here'): string {
+  return [
+    to === 'there'
+      ? '[bridge] 从这条消息起，这个会话改在从机上处理（之前在主机）。对话和常用目录两台是同步的；主机上的后台进程、/tmp 里的文件和没提交的代码改动，这台上不一定有，用到时先确认。'
+      : '[bridge] 从这条消息起，这个会话改在主机上处理（之前在从机）。对话和常用目录两台是同步的；从机上的后台进程、/tmp 里的文件和没提交的代码改动，这台上不一定有，用到时先确认。',
+    '',
+    original,
+  ].join('\n');
+}
