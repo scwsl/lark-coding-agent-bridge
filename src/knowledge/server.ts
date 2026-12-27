@@ -1,6 +1,5 @@
-import { existsSync, unlinkSync } from 'node:fs';
-import { createServer, type Server } from 'node:net';
 import { log } from '../core/logger';
+import { serveLines, type LineServer } from '../platform/line-socket';
 import { hookQuery, knowledgeUse } from './hook-query';
 import type { PushLog } from './push-log';
 import { findRelevantNotes, pushedKeys, type RelevantNotes } from './relevance';
@@ -60,7 +59,7 @@ export type KnowledgeAnswer =
 
 export class KnowledgeSocketServer {
   private readonly turns = new Map<string, KnowledgeTurn & { at: number }>();
-  private server: Server | undefined;
+  private server: LineServer | undefined;
 
   constructor(
     private readonly store: KnowledgeStore,
@@ -70,31 +69,7 @@ export class KnowledgeSocketServer {
   ) {}
 
   async listen(): Promise<void> {
-    if (process.platform !== 'win32' && existsSync(this.path)) unlinkSync(this.path);
-    const server = createServer((socket) => {
-      socket.setEncoding('utf8');
-      let buffered = '';
-      socket.on('data', (chunk: string) => {
-        buffered += chunk;
-        if (buffered.length > 1_000_000) return socket.destroy();
-        const nl = buffered.indexOf('\n');
-        if (nl === -1) return;
-        const line = buffered.slice(0, nl);
-        buffered = '';
-        void this.answer(line).then((answer) => {
-          if (!socket.destroyed) socket.end(`${JSON.stringify(answer)}\n`);
-        });
-      });
-      socket.on('error', () => socket.destroy());
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(this.path, () => {
-        server.off('error', reject);
-        resolve();
-      });
-    });
-    this.server = server;
+    this.server = await serveLines(this.path, async (line) => JSON.stringify(await this.answer(line)));
   }
 
   /** A turn's prompt was built: its hook calls may now be answered. */
@@ -209,14 +184,7 @@ export class KnowledgeSocketServer {
   async close(): Promise<void> {
     const server = this.server;
     this.server = undefined;
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (process.platform !== 'win32' && existsSync(this.path)) {
-      try {
-        unlinkSync(this.path);
-      } catch {
-        // already gone
-      }
-    }
+    await server?.close();
   }
 }
 

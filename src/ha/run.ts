@@ -3,6 +3,7 @@ import type { AppPaths } from '../config/app-paths';
 import type { ProfileConfig } from '../config/profile-schema';
 import type { AppConfig } from '../config/schema';
 import { resolveAppSecret } from '../config/secret-resolver';
+import type { ClaudeElsewhere } from '../agent/claude/elsewhere';
 import { installElsewhere } from '../runtime/agent-runtime';
 import { installDuty, type StopMode } from '../runtime/duty';
 import type { HaConfig } from './config';
@@ -16,6 +17,7 @@ import { Notices } from './notices';
 import { Pair } from './pair';
 import type { PeerRoutes } from './peer-link';
 import { PeerWatch } from './peer-watch';
+import { Placements, placementsPath, Staying } from './runs/placing';
 import { hostRuns, placeRuns, type RunTimes } from './runs/setup';
 import { BridgeDuty } from './service';
 import type { SyncIntervals } from './sync/engine';
@@ -62,7 +64,7 @@ export async function runPair(
   host: PairHost,
   { cfg, profileConfig, appPaths, version }: PairSetup,
   { say, home, routes, ...stage }: PairStage = {},
-): Promise<{ pair: Pair; stop(): Promise<void> }> {
+): Promise<{ pair: Pair; elsewhere: ClaudeElsewhere; stop(): Promise<void> }> {
   const { rootDir, profile, profileDir } = appPaths;
   const { sync: syncPace, runs: runTimes, ...pace } = stage.pace ?? {};
   const api =
@@ -164,7 +166,9 @@ export async function runPair(
   });
 
   installDuty(pair.controller);
-  if (placed) installElsewhere(placed.placing);
+  const standby = config.role === 'standby' ? { ...(config.limits?.note ? { note: config.limits.note } : {}) } : undefined;
+  const elsewhere = placed?.placing ?? new Staying(new Placements(placementsPath(profileDir)), standby);
+  installElsewhere(elsewhere);
   health.start();
   await pair.start();
   await sync.start();
@@ -181,6 +185,7 @@ export async function runPair(
 
   return {
     pair,
+    elsewhere,
     async stop() {
       clearInterval(watching);
       clearInterval(telling);

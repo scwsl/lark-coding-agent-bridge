@@ -5,6 +5,7 @@ import type { RunContext } from '../../core/run-context';
 import { elapsedAtMost, systemClock, type HaClock, type Moment } from '../clock';
 import { Freezer } from '../freeze';
 import type { PeerRoutes } from '../peer-link';
+import { KnowledgeRelay } from './knowledge';
 import {
   FRESH_MS,
   HOSTED_MS,
@@ -15,19 +16,23 @@ import {
   type InputAsked,
   type KeepAnswered,
   type KeepAsked,
+  type KnowledgeAsked,
   type RunLine,
   type StartAsked,
   type Stamped,
 } from './wire';
 
 export interface HostedRunsDeps {
-  spawn(opts: AgentRunOptions, account: string, identity: AgentBotIdentity | undefined): Promise<AgentRun>;
+  /** `moved`: the conversation has to be told that it is on this machine now. */
+  spawn(opts: AgentRunOptions, account: string, identity: AgentBotIdentity | undefined, moved: boolean): Promise<AgentRun>;
   /** Ids of the accounts this machine is logged in to. */
   accounts(): Promise<string[]>;
   /** Why this machine takes no runs right now. */
   why(): string | undefined;
   /** Returns where the run's tools find it. */
   writeContext(context: RunContext): string | undefined;
+  /** Where the runs' tools look for the knowledge search of the bridge. */
+  knowledgeSocket?: string;
   clock?: HaClock;
   times?: Partial<HostedTimes>;
 }
@@ -61,8 +66,10 @@ export class HostedRuns {
   private contact: Moment | undefined;
   private lastKeep: { seq: number; runs: ReadonlySet<string> } | undefined;
   private closed: string | undefined;
+  private readonly knowledge: KnowledgeRelay | undefined;
 
   constructor(private readonly deps: HostedRunsDeps) {
+    if (deps.knowledgeSocket) this.knowledge = new KnowledgeRelay(deps.knowledgeSocket, (n, line) => this.askOver({ ask: n, line }));
     this.clock = deps.clock ?? systemClock;
     this.times = { ...TIMES, ...deps.times };
     this.timer = setInterval(() => this.tick(), this.times.tickMs);
@@ -74,6 +81,7 @@ export class HostedRuns {
     'runs/keep': (body) => this.keep(body as unknown as KeepAsked),
     'runs/input': (body) => this.input(body as unknown as InputAsked),
     'runs/events': (body) => this.events(body as unknown as EventsAsked),
+    'runs/knowledge': (body) => this.answered(body as unknown as KnowledgeAsked),
     'runs/stop': (body) => this.stop(body as unknown as Asked & { id: string }),
   };
 
@@ -94,6 +102,7 @@ export class HostedRuns {
   async close(why: string): Promise<void> {
     this.closed = why;
     await this.endAll(why);
+    await this.knowledge?.close();
   }
 
   /** The other machine is on duty again. */
@@ -133,6 +142,9 @@ export class HostedRuns {
 
   private async start(asked: StartAsked): Promise<Stamped> {
     await this.hear(asked);
+    // Before the process: it only gets its tool hook if there is something to ask.
+    // From here on nothing is waited for until the run is known.
+    if (!(this.closed ?? this.deps.why())) await this.knowledge?.open();
     const known = this.runs.get(asked.id);
     if (known) {
       await known.started;
@@ -148,6 +160,7 @@ export class HostedRuns {
         { ...asked.opts, runId: asked.id, ...(contextFile ? { runContextFile: contextFile } : {}) },
         asked.account,
         asked.identity,
+        asked.moved ?? false,
       ),
     );
     this.runs.set(asked.id, run);
@@ -190,6 +203,19 @@ export class HostedRuns {
     return this.stamped({ taken: run.input(asked) });
   }
 
+  /** Every run's answers come from the same place: any that is being followed will do. */
+  private askOver(question: Extract<RunLine, { ask: number }>): boolean {
+    const run = [...this.runs.values()].reverse().find((r) => !r.over);
+    run?.ask(question);
+    return run !== undefined;
+  }
+
+  private async answered(asked: KnowledgeAsked): Promise<Stamped> {
+    await this.hear(asked);
+    this.knowledge?.answer(asked.n, asked.answer);
+    return this.stamped({});
+  }
+
   private events(asked: EventsAsked): Readable {
     if (asked.owner !== this.owner) throw new Error('superseded by a newer process');
     return Readable.from(this.find(asked.id).lines(asked.from));
@@ -217,6 +243,7 @@ class HostedRun {
   /** Events `dropped + 1 … dropped + buffer.length`. */
   private buffer: AgentEvent[] = [];
   private dropped = 0;
+  private questions: Array<Extract<RunLine, { ask: number }>> = [];
   private readonly answers: boolean[] = [];
   private ended: Extract<RunLine, { end: string }> | undefined;
   private cutWhy: string | undefined;
@@ -261,6 +288,11 @@ class HostedRun {
     await this.run?.stop();
   }
 
+  ask(question: Extract<RunLine, { ask: number }>): void {
+    this.questions.push(question);
+    this.tell();
+  }
+
   /** The first `n` events have arrived over there. */
   arrived(n: number): void {
     const done = Math.min(Math.max(0, n - this.dropped), this.buffer.length);
@@ -283,6 +315,11 @@ class HostedRun {
   async *lines(from: number): AsyncGenerator<string> {
     let sent = from;
     for (;;) {
+      const question = this.questions.shift();
+      if (question) {
+        yield line(question);
+        continue;
+      }
       if (sent < this.dropped) throw new Error(`events before ${this.dropped} are gone`);
       const next = this.buffer[sent - this.dropped];
       if (next) {

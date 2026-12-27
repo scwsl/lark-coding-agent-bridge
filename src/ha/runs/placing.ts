@@ -4,7 +4,8 @@ import type { ClaudeElsewhere, Placed, RemotePlace } from '../../agent/claude/el
 import type { AgentRunOptions, RunPlacement } from '../../agent/types';
 import { log } from '../../core/logger';
 import { writeFileAtomicSync } from '../../platform/atomic-write';
-import { movedPrompt } from './prompts';
+import { ALONE_NOTE, awayPrompt, homePrompt } from './prompts';
+import type { Trip } from './sent';
 
 /** `runs` in the primary's `ha.json`. */
 export interface RunRules {
@@ -54,44 +55,79 @@ export function decide(rules: RunRules, { placement, was, why, here, there }: Si
 /** A conversation not heard of for this long: where it was does not matter any more. */
 const KEEP_MS = 14 * 24 * 3_600_000;
 
-/** Which conversations were last continued on the other machine. */
-export class Placements {
-  private readonly there: Map<string, number>;
+/** How a conversation was last continued on the standby: for the primary, or by the standby on duty. */
+export type Away = 'hosted' | 'alone';
 
+/**
+ * Which conversations were last continued on the standby. The file is part of
+ * the bot's state and goes from machine to machine with it, so it is read
+ * anew every time.
+ */
+export class Placements {
   constructor(
     private readonly path: string,
     private readonly now: () => number = Date.now,
-  ) {
-    let read: Record<string, number> = {};
-    try {
-      read = JSON.parse(readFileSync(path, 'utf8')) as Record<string, number>;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('ha', 'placements-unreadable', { err: String(err) });
-    }
-    this.there = new Map(Object.entries(read));
+  ) {}
+
+  get(sessionId: string): Away | undefined {
+    return this.read()[sessionId]?.as;
   }
 
-  has(sessionId: string): boolean {
-    return this.there.has(sessionId);
-  }
-
-  add(sessionId: string): void {
+  set(sessionId: string, as: Away): void {
     const now = this.now();
-    for (const [id, at] of this.there) if (now - at > KEEP_MS) this.there.delete(id);
-    this.there.set(sessionId, now);
-    this.save();
+    const kept = Object.entries(this.read()).filter(([, { at }]) => now - at <= KEEP_MS);
+    this.write({ ...Object.fromEntries(kept), [sessionId]: { as, at: now } });
   }
 
   delete(sessionId: string): void {
-    if (this.there.delete(sessionId)) this.save();
+    const { [sessionId]: known, ...others } = this.read();
+    if (known) this.write(others);
   }
 
-  private save(): void {
+  private read(): Record<string, { as: Away; at: number }> {
     try {
-      writeFileAtomicSync(this.path, JSON.stringify(Object.fromEntries(this.there)));
+      return JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, { as: Away; at: number }>;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('ha', 'placements-unreadable', { err: String(err) });
+      return {};
+    }
+  }
+
+  private write(all: Record<string, { as: Away; at: number }>): void {
+    try {
+      writeFileAtomicSync(this.path, JSON.stringify(all));
     } catch (err) {
       log.warn('ha', 'placements-not-saved', { err: String(err) });
     }
+  }
+}
+
+/**
+ * For a machine that keeps its runs to itself: the standby on duty (`note`:
+ * what holds there), or a primary that sends nothing over. Conversations that
+ * come from the other machine are told.
+ */
+export class Staying implements ClaudeElsewhere {
+  constructor(
+    private readonly placements: Placements,
+    private readonly standby?: { note?: string },
+  ) {}
+
+  async place({ sessionId, prompt }: AgentRunOptions): Promise<Placed> {
+    const { placements, standby } = this;
+    const was = sessionId ? placements.get(sessionId) : undefined;
+    if (standby) {
+      const note = [...(standby.note ? [standby.note] : []), ALONE_NOTE].join('\n\n');
+      return {
+        ...(sessionId && was !== 'alone' ? { prompt: awayPrompt(prompt, note) } : {}),
+        onSession: (id) => {
+          if (placements.get(id) !== 'alone') placements.set(id, 'alone');
+        },
+      };
+    }
+    if (!was) return {};
+    placements.delete(sessionId!);
+    return { prompt: homePrompt(prompt) };
   }
 }
 
@@ -101,7 +137,7 @@ export interface PlacingDeps {
     why(): string | undefined;
     readonly count: number;
     settled(sessionId: string): Promise<void>;
-    place(): RemotePlace;
+    place(trip: Pick<Trip, 'moved' | 'away'>): RemotePlace;
   };
   placements: Placements;
   /** Runs at work, wherever they are. */
@@ -132,7 +168,8 @@ export class Placing implements ClaudeElsewhere {
   async place(opts: AgentRunOptions): Promise<Placed> {
     const { rules, sent, placements } = this.deps;
     const { sessionId, cwd } = opts;
-    const was = sessionId ? (placements.has(sessionId) ? 'there' : 'here') : undefined;
+    const away = sessionId ? placements.get(sessionId) : undefined;
+    const was = sessionId ? (away === 'hosted' ? 'there' : 'here') : undefined;
     // Somebody else's run is held to its limits by this machine; a run of the owner has none.
     const placement = opts.guard || opts.approvals ? undefined : opts.placement;
     const why = cwd && this.deps.covers(cwd) ? sent.why() : '工作目录没有同步';
@@ -155,7 +192,7 @@ export class Placing implements ClaudeElsewhere {
         // Where the conversation already is, it goes on with what is there.
         if (!problem || was === 'there') {
           log.info('ha', 'run-placed', { runId: opts.runId, was, ms: Date.now() - startedAt, ...(problem ? { problem } : {}) });
-          return { there: sent.place(), ...(was === 'here' ? { prompt: movedPrompt(opts.prompt, 'there') } : {}) };
+          return { there: sent.place({ moved: was === 'here', away: away !== undefined }) };
         }
         log.warn('ha', 'run-not-placed', { runId: opts.runId, problem });
         if (placement?.wanted) note = '需要的文件没能及时传到从机，这条在主机处理';
@@ -164,12 +201,15 @@ export class Placing implements ClaudeElsewhere {
       }
     }
     const shown = note ? { note } : {};
-    if (was !== 'there') return shown;
-    await sent.settled(sessionId!);
-    const problem = await this.copy('pull', [...this.deps.files.session(sessionId, cwd ?? ''), ...(cwd ? [cwd] : [])], PULL_MS);
-    if (problem) log.warn('ha', 'run-moved-without-files', { runId: opts.runId, problem });
-    placements.delete(sessionId!);
-    return { ...shown, prompt: movedPrompt(opts.prompt, 'here') };
+    if (!sessionId || !away) return shown;
+    // What the standby did while it was on duty itself has come back with the duty.
+    if (away === 'hosted') {
+      await sent.settled(sessionId);
+      const problem = await this.copy('pull', [...this.deps.files.session(sessionId, cwd ?? ''), ...(cwd ? [cwd] : [])], PULL_MS);
+      if (problem) log.warn('ha', 'run-moved-without-files', { runId: opts.runId, problem });
+    }
+    placements.delete(sessionId);
+    return { ...shown, prompt: homePrompt(opts.prompt) };
   }
 
   /** A single big file is not given up halfway by itself: whoever waits for it may still go on. */
@@ -189,4 +229,4 @@ export class Placing implements ClaudeElsewhere {
   }
 }
 
-export const placementsPath = (rootDir: string): string => join(rootDir, 'ha-placements.json');
+export const placementsPath = (profileDir: string): string => join(profileDir, 'ha-placements.json');

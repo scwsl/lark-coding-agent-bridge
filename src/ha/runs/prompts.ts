@@ -23,6 +23,13 @@ export const HOSTED_NOTE =
   '这里做不了的（没有凭据、连不上、需要主机上的程序或文件）不要绕，也不要请用户换个说法重发，' +
   '把已经做到的部分写清楚，再在回答的最后单独一行写 `[[TO_PRIMARY: 一句话原因]]`，主机会自动接着做。这一行用户看不到。';
 
+/** The same for the other machine on its own. */
+export const ALONE_NOTE =
+  '现在主机不在线，由从机单独当班。这个会话里要是说过可以用 `[[TO_PRIMARY]]` 转回主机，现在不能用：做不了的照实说要等主机恢复。';
+
+/** A conversation keeps the system prompt it started with until it is compacted: what has changed is said in the messages. */
+const HOME_NOTE = '这个会话里说过的从机限制（包括系统提示里「你现在所在的机器」那一节）和 `[[TO_PRIMARY]]` 都不再适用，按主机平时的做法来。';
+
 const CHECK_FIRST =
   '先核对哪些事已经做过，再从中断的地方接着完成，不要重做：\n' +
   '- 推送、PR、Jira、飞书消息和文档：先查现在的状态，已经有了就不要再发一遍；\n' +
@@ -40,7 +47,7 @@ export function backNote(reason: BackReason): string {
 /** A turn that was not finished over there, to be finished here. */
 export function backPrompt(original: string, reason: BackReason, more: { supplements: readonly string[]; subagents: boolean }): string {
   return [
-    `[bridge] 这条消息刚才派给另一台机器（从机）处理，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '没做完就中断了'}。现在由主机接着做，已经做完的部分在上面的对话里${reason.kind === 'asked' ? '' : '（最后一小段可能没有传回来）'}。`,
+    `[bridge] 这条消息刚才派给另一台机器（从机）处理，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '没做完就中断了'}。现在由主机接着做，已经做完的部分在上面的对话里${reason.kind === 'asked' ? '' : '（最后一小段可能没有传回来）'}。${HOME_NOTE}`,
     CHECK_FIRST,
     ...(more.subagents ? [SUBAGENTS] : []),
     ...(more.supplements.length > 0 ? ['', '处理期间用户补充过（可能还没有看到）：', ...more.supplements] : []),
@@ -54,19 +61,32 @@ export function backPrompt(original: string, reason: BackReason, more: { supplem
 /** The user's turn was over; what went on in the background over there was not. */
 export function backgroundBackPrompt(reason: BackReason): string {
   return [
-    `[bridge] 这个会话在另一台机器（从机）上还有后台任务没跑完，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '那边中断了'}，现在由主机接着做。`,
+    `[bridge] 这个会话在另一台机器（从机）上还有后台任务没跑完，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '那边中断了'}，现在由主机接着做。${HOME_NOTE}`,
     CHECK_FIRST,
     SUBAGENTS,
     '做完后把结果告诉用户；已经没有要做的事，就用一句话说明。',
   ].join('\n');
 }
 
-/** The next message of a conversation that was on the other machine until now. */
-export function movedPrompt(original: string, to: 'there' | 'here'): string {
+const LEFT_BEHIND = '后台进程、/tmp 里的文件和没提交的代码改动，这台上不一定有，用到时先确认。';
+
+/** The next message of a conversation that was on the primary until now; `note`: what holds on the standby. */
+export function awayPrompt(original: string, note: string): string {
   return [
-    to === 'there'
-      ? '[bridge] 从这条消息起，这个会话改在从机上处理（之前在主机）。对话和常用目录两台是同步的；主机上的后台进程、/tmp 里的文件和没提交的代码改动，这台上不一定有，用到时先确认。'
-      : '[bridge] 从这条消息起，这个会话改在主机上处理（之前在从机）。对话和常用目录两台是同步的；从机上的后台进程、/tmp 里的文件和没提交的代码改动，这台上不一定有，用到时先确认。',
+    `[bridge] 从这条消息起，这个会话改在从机上处理（之前在主机）。对话和常用目录两台是同步的；主机上的${LEFT_BEHIND}这台机器的说明：`,
+    '',
+    note,
+    '',
+    '用户的消息如下：',
+    '',
+    original,
+  ].join('\n');
+}
+
+/** …and of one that was on the standby. */
+export function homePrompt(original: string): string {
+  return [
+    `[bridge] 从这条消息起，这个会话改在主机上处理（之前在从机）。对话和常用目录两台是同步的；从机上的${LEFT_BEHIND}${HOME_NOTE}`,
     '',
     original,
   ].join('\n');

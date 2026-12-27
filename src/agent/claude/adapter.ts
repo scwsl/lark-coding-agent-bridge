@@ -110,7 +110,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     const pool = this.accounts;
     if (!pool) return this.spawnRun(opts, undefined);
-    const { there, prompt, note } = this.placed.get(opts) ?? {};
+    const { there, prompt, note, onSession } = this.placed.get(opts) ?? {};
     return runWithAccountFailover(prompt === undefined ? opts : { ...opts, prompt }, {
       pool,
       spawn: (attemptOpts, account) => {
@@ -125,6 +125,7 @@ export class ClaudeAdapter implements AgentAdapter {
       },
       ...(there ? { without: () => there.without() } : {}),
       ...(note ? { note } : {}),
+      ...(onSession ? { onSession } : {}),
     });
   }
 

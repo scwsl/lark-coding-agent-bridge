@@ -8,7 +8,7 @@ import type { Moment } from '../clock';
  * bump this when a request, an answer or a time limit changes its meaning, and
  * the machine on duty keeps its runs to itself until both are up to date.
  */
-export const RUNS_PROTOCOL = 1;
+export const RUNS_PROTOCOL = 2;
 
 /** Sent every so often while there may be runs over there; whoever hears nothing acts on its own. */
 export const KEEP_MS = 10_000;
@@ -48,6 +48,8 @@ export interface StartAsked extends Asked {
   account: string;
   opts: HostedOptions;
   identity?: AgentBotIdentity;
+  /** The conversation was on the other machine until now: it has to be told where it is. */
+  moved?: boolean;
   /** Who asked for the run, for the tools that want to know (core/run-context.ts). */
   context?: RunContext;
 }
@@ -88,9 +90,17 @@ export interface EventsAsked {
   from: number;
 }
 
+export interface KnowledgeAsked extends Asked {
+  /** The question's number. */
+  n: number;
+  answer: string;
+}
+
 /** One line of the answer to {@link EventsAsked}; an empty line only says that the connection is alive. */
 export type RunLine =
   | { n: number; event: AgentEvent }
+  /** A question to the knowledge search, answered with {@link KnowledgeAsked}. Not repeated: whoever asked does not wait long. */
+  | { ask: number; line: string }
   /** The process ended by itself (or was asked to). */
   | { end: 'exit' }
   /** This machine ended it; what it was doing is unfinished. */

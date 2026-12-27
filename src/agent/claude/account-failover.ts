@@ -22,6 +22,8 @@ export interface AccountFailoverDeps {
   without?(): ReadonlySet<string>;
   /** Said on the card before anything else. */
   note?: string;
+  /** The conversation of a process that has started. */
+  onSession?(sessionId: string): void;
   /** How long a refused attempt may take to exit before it is stopped. */
   exitWaitMs?: number;
 }
@@ -409,7 +411,10 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
           deps.pool.observe(on.id, { type: 'rate_limit', blocked: true, at: evt.at }, runId);
           log.info('agent', 'subagent-rate-limited', { runId: opts.runId, account: on.id, taskId: evt.taskId ?? null });
         }
-        if (evt.type === 'system' && evt.sessionId) sessionId = evt.sessionId;
+        if (evt.type === 'system' && evt.sessionId) {
+          sessionId = evt.sessionId;
+          deps.onSession?.(evt.sessionId);
+        }
         if (evt.type === 'background') {
           background = evt.count;
           assumedBackground = false;

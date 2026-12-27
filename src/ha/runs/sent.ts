@@ -6,7 +6,8 @@ import { log } from '../../core/logger';
 import type { RunContext } from '../../core/run-context';
 import { elapsedAtLeast, elapsedAtMost, systemClock, type HaClock, type Moment } from '../clock';
 import { AnsweredError } from '../peer-link';
-import { backgroundBackPrompt, backNote, backPrompt, TO_PRIMARY_MARKER, type BackReason } from './prompts';
+import { backgroundBackPrompt, backNote, backPrompt, homePrompt, TO_PRIMARY_MARKER, type BackReason } from './prompts';
+import { refused } from './knowledge';
 import {
   FRESH_MS,
   hostedOptions,
@@ -34,6 +35,8 @@ export interface SentRunsDeps {
   onSession?(sessionId: string): void;
   /** From here on it is continued on this machine. */
   onHome?(sessionId: string): void;
+  /** One question to this machine's knowledge search, as it came. */
+  knowledge?(line: string): Promise<string>;
   clock?: HaClock;
   times?: Partial<SentTimes>;
   /** Greater in every later process than in all before. */
@@ -50,6 +53,16 @@ export interface SentTimes {
 }
 
 const TIMES: SentTimes = { keepMs: KEEP_MS, freshMs: FRESH_MS, lostMs: LOST_MS, retryMs: 1_000, stopMs: 5_000 };
+
+/** What the processes of one run of the bridge have in common, whichever account each of them is on. */
+export interface Trip {
+  /** It goes on here, and so does every process that follows. */
+  back: boolean;
+  /** The conversation has yet to be told that it is over there. */
+  moved: boolean;
+  /** The conversation takes itself to be over there. */
+  away: boolean;
+}
 
 /**
  * The agent processes this machine, being on duty, has running on the other
@@ -137,13 +150,13 @@ export class SentRuns {
   }
 
   /** For one run of the bridge, which may take several processes. */
-  place(): RemotePlace {
-    let back = false;
+  place(conversation: Pick<Trip, 'moved' | 'away'>): RemotePlace {
+    const trip: Trip = { back: false, ...conversation };
     const accounts = this.peer?.accounts;
     return {
-      without: () => new Set(back || !accounts ? [] : this.missing(accounts)),
-      suffix: () => (back ? '' : ' · 从机'),
-      spawn: (opts, on) => (back ? on.local(opts) : new SentRun(this, this.deps, opts, on, () => (back = true))),
+      without: () => new Set(trip.back || !accounts ? [] : this.missing(accounts)),
+      suffix: () => (trip.back ? '' : ' · 从机'),
+      spawn: (opts, on) => (trip.back ? on.local(opts) : new SentRun(this, this.deps, opts, on, trip)),
     };
   }
 
@@ -241,7 +254,7 @@ export class SentRun implements AgentRun {
     private readonly deps: SentRunsDeps,
     private readonly opts: AgentRunOptions,
     private readonly on: RemoteSpawn,
-    private readonly onBack: () => void,
+    private readonly trip: Trip,
   ) {
     this.runId = opts.runId;
     this.sessionId = opts.sessionId;
@@ -385,7 +398,7 @@ export class SentRun implements AgentRun {
     try {
       if (opts.sessionId) await this.sent.settled(opts.sessionId);
       const context = opts.runContextFile ? this.deps.readContext(opts.runContextFile) : undefined;
-      const request = { id, account: this.on.account.id, opts: hostedOptions(opts), identity: this.on.identity, ...(context ? { context } : {}) };
+      const request = { id, account: this.on.account.id, opts: hostedOptions(opts), identity: this.on.identity, moved: this.trip.moved, ...(context ? { context } : {}) };
       const refused = await this.reach(() => this.sent.ask('runs/start', request));
       if (refused) return refused.kind === 'answered' ? { kind: 'refused', why: refused.why } : refused;
       log.info('ha', 'sent-run', { runId: this.runId, id, account: this.on.account.id, hasSession: Boolean(opts.sessionId) });
@@ -429,9 +442,18 @@ export class SentRun implements AgentRun {
       if (this.handingBack) return { kind: 'asked', why: this.wantsBack ?? '' };
       return line.end === 'exit' ? { kind: 'exit' } : { kind: 'cut', why: line.why };
     }
+    if ('ask' in line) {
+      void this.lookUp(line);
+      return undefined;
+    }
     if (line.n <= this.arrived) return undefined;
     this.arrived = line.n;
     return this.event(line.event);
+  }
+
+  private async lookUp({ ask, line }: Extract<RunLine, { ask: number }>): Promise<void> {
+    const answer = (await this.deps.knowledge?.(line).catch((err: unknown) => refused(String(err)))) ?? refused('no knowledge search here');
+    await this.sent.ask('runs/knowledge', { n: ask, answer }).catch(() => {});
   }
 
   private async event(evt: AgentEvent): Promise<Ending | undefined> {
@@ -439,6 +461,7 @@ export class SentRun implements AgentRun {
       case 'system':
         if (evt.sessionId) {
           this.sessionId = evt.sessionId;
+          this.trip.away = true;
           this.deps.onSession?.(evt.sessionId);
         }
         // The same directory may have another real name over there.
@@ -479,6 +502,7 @@ export class SentRun implements AgentRun {
 
   private async turnEnded(evt: Extract<AgentEvent, { type: 'done' | 'error' }>): Promise<Ending | undefined> {
     if (evt.type === 'done' && evt.sessionId) this.sessionId = evt.sessionId;
+    if (evt.type === 'done') this.trip.moved = false;
     if (this.background === 0) this.deaf = true;
     // Whoever writes while the answer is on its way here is told whether it was in time.
     await this.answered;
@@ -530,7 +554,7 @@ export class SentRun implements AgentRun {
     if (ending.kind === 'refused') {
       this.comeHome();
       this.account(`从机这次接不了（${ending.why}），在主机处理`);
-      return this.goOn(opts, false);
+      return this.goOn(this.trip.away ? { ...opts, prompt: homePrompt(opts.prompt) } : opts, false);
     }
     // Between two turns, with nothing going on in the background: nothing is left to do.
     if (this.own && !this.midOwn && this.background === 0) return;
@@ -554,7 +578,7 @@ export class SentRun implements AgentRun {
   }
 
   private comeHome(): void {
-    this.onBack();
+    this.trip.back = true;
     if (this.sessionId) this.deps.onHome?.(this.sessionId);
   }
 

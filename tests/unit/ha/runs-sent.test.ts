@@ -1,9 +1,13 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentEvent, AgentRun, AgentRunOptions } from '../../../src/agent/types';
 import { AnsweredError } from '../../../src/ha/peer-link';
 import { HostedRuns } from '../../../src/ha/runs/hosted';
 import { SentRuns, type SentRunsDeps } from '../../../src/ha/runs/sent';
+import { askLine } from '../../../src/platform/line-socket';
 import { ScriptedRun } from '../../helpers/scripted-run';
 
 const all: Array<() => void> = [];
@@ -21,7 +25,7 @@ async function eventually(what: string, cond: () => boolean, ms = 3_000): Promis
 }
 
 /** Both machines, 500 times as fast; the wire between them can be cut. */
-function setup(overrides: Partial<SentRunsDeps> = {}) {
+function setup(overrides: Partial<SentRunsDeps> = {}, knowledgeSocket?: string) {
   const link = { up: true, calls: [] as string[] };
   const there: ScriptedRun[] = [];
   const here: ScriptedRun[] = [];
@@ -34,15 +38,16 @@ function setup(overrides: Partial<SentRunsDeps> = {}) {
   const machine = { hosted: undefined as unknown as HostedRuns };
   const boot = () => {
     machine.hosted = new HostedRuns({
-      spawn: async (opts, account) => {
+      spawn: async (opts, account, _identity, moved) => {
         if (account === 'broken') throw new Error('起不来');
-        const run = new ScriptedRun(opts, account);
+        const run = new ScriptedRun(moved ? { ...opts, prompt: `（在从机上）${opts.prompt}` } : opts, account);
         there.push(run);
         return run;
       },
       accounts: async () => ['one', 'two'],
       why: () => undefined,
       writeContext: () => undefined,
+      ...(knowledgeSocket ? { knowledgeSocket } : {}),
       times: { hostedMs: 240, freshMs: 100, tickMs: 5, aliveMs: 10, goneMs: 100 },
     });
     const hosted = machine.hosted;
@@ -82,8 +87,8 @@ function setup(overrides: Partial<SentRunsDeps> = {}) {
   sent.useAccounts(() => ['default', 'one', 'two']);
   sent.start();
   all.push(() => sent.stop());
-  const spawn = (over: Partial<AgentRunOptions> = {}, account = 'one') => {
-    const place = sent.place();
+  const spawn = (over: Partial<AgentRunOptions> = {}, account = 'one', trip = { moved: false, away: false }) => {
+    const place = sent.place(trip);
     const run = place.spawn(
       { runId: 'r', prompt: '问题', cwd: '/w', stopGraceMs: 20, ...over },
       {
@@ -203,6 +208,52 @@ describe('派到从机的任务', () => {
     await eventually('here', () => here.length === 1);
     expect(here[0]!.opts.prompt).toBe('问题');
     expect(events[0]).toMatchObject({ type: 'account', note: '从机这次接不了（起不来），在主机处理' });
+  });
+
+  it('tells a conversation once that it is over there, and that it is back if it is not taken', async () => {
+    const { there, here, spawn, ready } = setup();
+    await ready();
+    const { run, events, over } = spawn({ sessionId: 's1' }, 'one', { moved: true, away: false });
+    await eventually('started', () => there.length === 1);
+    expect(there[0]!.opts.prompt).toBe('（在从机上）问题');
+    there[0]!.say(system, text('第一个回答'));
+    await eventually('first', () => events.length === 2);
+    there[0]!.listening = false;
+    expect(run.inject!('补充一句', '补充')).toBe(true);
+    there[0]!.say(done).exit();
+    await eventually('again', () => there.length === 2);
+    expect(there[1]!.opts.prompt).toBe('补充一句');
+    there[1]!.say(system, done).exit();
+    await eventually('over', over);
+
+    spawn({ sessionId: 's1' }, 'broken', { moved: false, away: true });
+    await eventually('here', () => here.length === 1);
+    expect(here[0]!.opts.prompt).toMatch(/改在主机上处理[\s\S]*\n问题$/);
+  });
+
+  it('has its questions to the knowledge search answered by this machine', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-'));
+    all.push(() => rmSync(dir, { recursive: true, force: true }));
+    const socket = join(dir, 'kb.sock');
+    const asked: string[] = [];
+    const { machine, there, events, over, link, cut } = await (async () => {
+      const pair = setup({ knowledge: async (line) => (asked.push(line), `answer to ${line}`) }, socket);
+      await pair.ready();
+      return { ...pair, ...pair.spawn() };
+    })();
+    await eventually('started', () => there.length === 1);
+    expect(await askLine(socket, 'q1', 1_000)).toBe('answer to q1');
+    expect(await Promise.all(['q2', 'q3'].map((q) => askLine(socket, q, 1_000)))).toEqual(['answer to q2', 'answer to q3']);
+    there[0]!.say(system, text('一'), done).exit();
+    await eventually('over', over);
+    expect(types(events)).toEqual(['system', 'text', 'done']);
+    expect(asked).toEqual(['q1', 'q2', 'q3']);
+    expect(link.up).toBe(true);
+    await eventually('gone', () => machine.hosted.count === 0);
+    expect(JSON.parse(await askLine(socket, 'q4', 1_000))).toMatchObject({ ok: false });
+    await machine.hosted.close('从机要当班了');
+    expect(existsSync(socket)).toBe(false);
+    cut();
   });
 
   it('is brought back when the agent says that it cannot do it there, after its process has ended', async () => {

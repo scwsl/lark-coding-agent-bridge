@@ -9,6 +9,7 @@ import { transcriptPath } from '../../agent/claude/session-cost';
 import type { AppPaths } from '../../config/app-paths';
 import type { ProfileConfig } from '../../config/profile-schema';
 import { writeRunContext, type RunContext } from '../../core/run-context';
+import { askLine } from '../../platform/line-socket';
 import { createRuntimeAgent } from '../../runtime/agent-runtime';
 import { dutySettled, onDuty } from '../../runtime/duty';
 import { haPeerSocketPath } from '../pair';
@@ -16,12 +17,14 @@ import { callPeer, streamFromPeer } from '../peer-link';
 import type { SyncEngine } from '../sync/engine';
 import { HostedRuns, type HostedTimes } from './hosted';
 import { Placements, placementsPath, Placing, type RunRules } from './placing';
-import { HOSTED_NOTE } from './prompts';
+import { awayPrompt, HOSTED_NOTE } from './prompts';
 import { SentRuns, type SentTimes } from './sent';
 import type { Stamped } from './wire';
 
 /** The other machine must have the last words of a turn before the next one may start here. */
 const PULL_MS = 60_000;
+/** Longer than anybody over there waits for an answer. */
+const KNOWLEDGE_MS = 5_000;
 
 export interface RunTimes {
   sent?: Partial<SentTimes>;
@@ -41,7 +44,7 @@ export function placeRuns(opts: {
   const { rules, appPaths, engine, active, home = homedir(), times } = opts;
   const { rootDir, profileDir, mediaDir } = appPaths;
   const socket = haPeerSocketPath(rootDir);
-  const placements = new Placements(placementsPath(rootDir));
+  const placements = new Placements(placementsPath(profileDir));
   const inHome = (path: string): string => relative(home, path);
   const session = (sessionId: string | undefined, cwd: string): string[] => {
     const dir = join(projectsDir(), projectDirName(cwd));
@@ -58,8 +61,9 @@ export function placeRuns(opts: {
     dutySettled,
     resumable: (sessionId, cwd) => transcriptPath(sessionId, cwd) !== undefined,
     readContext,
-    onSession: (sessionId) => placements.add(sessionId),
+    onSession: (sessionId) => placements.set(sessionId, 'hosted'),
     onHome: (sessionId) => placements.delete(sessionId),
+    knowledge: (line) => askLine(knowledgeSocket(profileDir), line, KNOWLEDGE_MS),
     ...(times?.sent ? { times: times.sent } : {}),
   });
   const pool = claudeAccountPool(profileDir);
@@ -91,9 +95,10 @@ export function hostRuns(opts: {
   const pool = claudeAccountPool(appPaths.profileDir);
   const machineNote = [...(note ? [note] : []), HOSTED_NOTE].join('\n\n');
   return new HostedRuns({
-    spawn: async (run, account, identity) => {
+    spawn: async (run, account, identity, moved) => {
       if (run.cwd && !existsSync(run.cwd)) throw new Error(`从机上没有这个目录：${run.cwd}`);
-      return agent.spawnOn(run, account, identity ? { ...identity, machineNote } : undefined);
+      const told = moved ? { ...run, prompt: awayPrompt(run.prompt, machineNote) } : run;
+      return agent.spawnOn(told, account, identity ? { ...identity, machineNote } : undefined);
     },
     accounts: async () => {
       await pool.refresh();
@@ -101,9 +106,12 @@ export function hostRuns(opts: {
     },
     why,
     writeContext: (context) => writeRunContext(appPaths.profileDir, context),
+    knowledgeSocket: knowledgeSocket(appPaths.profileDir),
     ...(times?.hosted ? { times: times.hosted } : {}),
   });
 }
+
+const knowledgeSocket = (profileDir: string): string => join(profileDir, 'kb.sock');
 
 function readContext(file: string): RunContext | undefined {
   try {

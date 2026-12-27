@@ -18,6 +18,8 @@ export interface Placed {
   prompt?: string;
   /** Shown on the card before anything else. */
   note?: string;
+  /** Told the conversation of every process of the run. */
+  onSession?(sessionId: string): void;
 }
 
 /** The other machine for one run — until the run comes back; from then on everything about it is local. */

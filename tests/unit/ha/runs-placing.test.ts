@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunOptions } from '../../../src/agent/types';
-import { decide, Placements, Placing, type RunRules, type Situation } from '../../../src/ha/runs/placing';
+import { decide, Placements, Placing, Staying, type RunRules, type Situation } from '../../../src/ha/runs/placing';
 
 const rules: RunRules = { auto: true, busy: 2, max: 4, here: ['桌面', 'EFK'], there: ['/big'] };
 const idle = { here: 0, there: 0 };
@@ -44,10 +44,14 @@ describe('placing', () => {
   function setup(changed: { rules?: Partial<RunRules>; why?: string; active?: number; hurry?: () => Promise<void> } = {}) {
     const log: string[] = [];
     const placements = new Placements(join(dir, 'p.json'));
+    const trips: object[] = [];
     const there = { without: () => new Set<string>(), suffix: () => '', spawn: () => { throw new Error('unused'); } };
     const placing = new Placing({
       rules: { ...rules, ...changed.rules },
-      sent: { why: () => changed.why, count: 0, settled: async (id) => void log.push(`settled ${id}`), place: () => there },
+      sent: { why: () => changed.why, count: 0, settled: async (id) => void log.push(`settled ${id}`), place: (trip) => {
+        trips.push(trip);
+        return there;
+      } },
       placements,
       active: () => changed.active ?? 0,
       covers: (cwd) => cwd === '/ws',
@@ -58,12 +62,13 @@ describe('placing', () => {
       },
     });
     const place = (opts: Partial<AgentRunOptions>) => placing.place({ runId: 'r', prompt: 'P', cwd: '/ws', ...opts });
-    return { log, placements, there, place };
+    return { log, placements, there, trips, place };
   }
 
   it('a new conversation starts there once its files are', async () => {
-    const { log, there, place } = setup();
+    const { log, there, trips, place } = setup();
     expect(await place(says('/big'))).toEqual({ there });
+    expect(trips).toEqual([{ moved: false, away: false }]);
     expect(log).toEqual(['push session new,/ws,media']);
   });
 
@@ -74,24 +79,37 @@ describe('placing', () => {
   });
 
   it('a conversation of this machine is told that it has moved', async () => {
-    const { log, there, place } = setup();
-    expect(await place({ ...says('x', 'there'), sessionId: 's1' })).toEqual({ there, prompt: expect.stringMatching(/改在从机上处理[\s\S]*\nP$/) });
+    const { log, there, trips, place } = setup();
+    expect(await place({ ...says('x', 'there'), sessionId: 's1' })).toEqual({ there });
+    expect(trips).toEqual([{ moved: true, away: false }]);
     expect(log).toEqual(['settled s1', 'push session s1,/ws,media']);
   });
 
   it('one that is there goes on there even if nothing can be copied right now', async () => {
-    const { placements, there, place } = setup({ rules: { auto: false }, hurry: async () => { throw new Error('late'); } });
-    placements.add('s1');
+    const { placements, there, trips, place } = setup({ rules: { auto: false }, hurry: async () => { throw new Error('late'); } });
+    placements.set('s1', 'hosted');
     expect(await place({ ...says('x'), sessionId: 's1' })).toEqual({ there });
+    expect(trips).toEqual([{ moved: false, away: true }]);
   });
 
   it('comes back for good when somebody else goes on with it, or it is asked back', async () => {
     const { log, placements, place } = setup();
-    placements.add('s1');
+    placements.set('s1', 'hosted');
     expect(await place({ sessionId: 's1' })).toEqual({ prompt: expect.stringMatching(/改在主机上处理[\s\S]*\nP$/) });
     expect(log).toEqual(['settled s1', 'pull session s1,/ws']);
-    expect(new Placements(join(dir, 'p.json')).has('s1')).toBe(false);
+    expect(new Placements(join(dir, 'p.json')).get('s1')).toBeUndefined();
     expect(await place({ sessionId: 's1' })).toEqual({});
+  });
+
+  it('one the standby had while on duty itself is back already, and only has to be told', async () => {
+    const { log, placements, there, trips, place } = setup();
+    placements.set('s1', 'alone');
+    expect(await place({ ...says('x'), sessionId: 's1' })).toEqual({ prompt: expect.stringMatching(/改在主机上处理[\s\S]*\nP$/) });
+    expect(log).toEqual([]);
+    expect(await place({ ...says('x'), sessionId: 's1' })).toEqual({});
+    placements.set('s1', 'alone');
+    expect(await place({ ...says('x', 'there'), sessionId: 's1' })).toEqual({ there });
+    expect(trips).toEqual([{ moved: true, away: true }]);
   });
 
   it('never leaves with limits of its own, or from a directory the other machine does not have', async () => {
@@ -108,5 +126,39 @@ describe('placing', () => {
     expect(await place(says('/big'))).toEqual({});
     go();
     expect(await first).toEqual({ there });
+  });
+});
+
+describe('a machine that keeps its runs', () => {
+  let dir: string;
+  let placements: Placements;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'staying-'));
+    placements = new Placements(join(dir, 'p.json'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (sessionId?: string): AgentRunOptions => ({ runId: 'r', prompt: 'P', ...(sessionId ? { sessionId } : {}) });
+
+  it('the standby on duty tells a conversation once where it is, whoever had it before', async () => {
+    const standby = new Staying(placements, { note: '没有 EFK' });
+    placements.set('hosted', 'hosted');
+    for (const id of ['main', 'hosted']) {
+      const first = await standby.place(run(id));
+      expect(first.prompt).toMatch(/改在从机上处理[\s\S]*没有 EFK[\s\S]*主机不在线[\s\S]*\nP$/);
+      // Not started yet: it has not been told.
+      expect((await standby.place(run(id))).prompt).toBeDefined();
+      first.onSession!(id);
+      expect((await standby.place(run(id))).prompt).toBeUndefined();
+    }
+  });
+
+  it('one that began there has it in its system prompt, and is told once it is back on the primary', async () => {
+    const fresh = await new Staying(placements, { note: '没有 EFK' }).place(run());
+    expect(fresh.prompt).toBeUndefined();
+    fresh.onSession!('new');
+    const primary = new Staying(placements);
+    expect((await primary.place(run('new'))).prompt).toMatch(/改在主机上处理[\s\S]*\nP$/);
+    expect(await primary.place(run('new'))).toEqual({});
+    expect(await primary.place(run('other'))).toEqual({});
   });
 });

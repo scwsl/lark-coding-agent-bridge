@@ -13,6 +13,7 @@ import { loadHaMemory } from '../../../src/ha/memory';
 import { haStatePath } from '../../../src/ha/pair';
 import { callPeer } from '../../../src/ha/peer-link';
 import { runPair, type PairHost, type PairStage } from '../../../src/ha/run';
+import { askLine, serveLines } from '../../../src/platform/line-socket';
 import { createRuntimeAgent, installElsewhere } from '../../../src/runtime/agent-runtime';
 import { installDuty, type StopMode } from '../../../src/runtime/duty';
 import { FakeFeishu } from '../../helpers/fake-feishu';
@@ -163,6 +164,11 @@ async function start(machine: 'main' | 'm4') {
     bot,
     said,
     controller,
+    /** Both halves live in this process: runs are this one's from now on. */
+    front() {
+      installDuty(controller);
+      installElsewhere(half.elsewhere);
+    },
     /** Gone without a word, as far as the other machine can tell. */
     async stop() {
       running.delete(half);
@@ -171,12 +177,12 @@ async function start(machine: 'main' | 'm4') {
   };
 }
 
-/** A run of the bot on the primary. */
-function ask(opts: Partial<AgentRunOptions>) {
-  const agent = createRuntimeAgent(CLAUDE_PROFILE, resolveAppPaths({ rootDir: join(root, 'A/.lark-channel') }));
+/** A run of the bot, on the primary unless told otherwise. */
+function ask(opts: Partial<AgentRunOptions>, home: 'A' | 'B' = 'A') {
+  const agent = createRuntimeAgent(CLAUDE_PROFILE, resolveAppPaths({ rootDir: join(root, `${home}/.lark-channel`) }));
   const events: AgentEvent[] = [];
   let run: AgentRun | undefined;
-  const options: AgentRunOptions = { runId: 'r', prompt: 'x', cwd: join(root, 'A/ws'), ...opts };
+  const options: AgentRunOptions = { runId: 'r', prompt: 'x', cwd: join(root, `${home}/ws`), ...opts };
   const over = (async () => {
     await agent.prepareRun?.(options);
     run = agent.run(options);
@@ -295,8 +301,7 @@ describe('two machines, one bot', () => {
       put('A/ws/notes.md', 'x');
       await init();
       const [main, m4] = [await start('main'), await start('m4')];
-      // Both halves live in this process; the runs below are the primary's.
-      installDuty(main.controller);
+      main.front();
       const status = async () => ({
         main: await callPeer<{ runs: { there: number; why?: string } }>(join(root, 'A/.lark-channel/ha.sock'), 'details'),
         m4: await callPeer<{ placed: number }>(join(root, 'B/.lark-channel/ha.sock'), 'details'),
@@ -324,6 +329,38 @@ describe('two machines, one bot', () => {
       await stays.over;
       expect(stays.text()).toBe('<main> and on');
       expect(main.said).toEqual([]);
+    }, 60_000);
+
+    it('a conversation is told where it is when the other machine goes on with it, and can use the knowledge search there', async () => {
+      const { main, m4 } = await both();
+      const knowledge = await serveLines(join(root, `A/${PROFILE}/kb.sock`), async (line) => `about ${line}`);
+      const slow = ask({ prompt: 'slow one', placement: { text: 'x', wanted: 'there' } });
+      await eventually(() => slow.text() === '<m4> slow one');
+      expect(await askLine(join(root, `B/${PROFILE}/kb.sock`), 'frames', 2_000)).toBe('about frames');
+      await slow.run()!.stop();
+      await knowledge.close();
+
+      const sessionId = 'session-1';
+      const over = ask({ prompt: 'over there', sessionId, placement: { text: 'x', wanted: 'there' } });
+      await over.over;
+      expect(over.text()).toMatch(/^<m4> \[bridge\] 从这条消息起，这个会话改在从机上处理[\s\S]*TO_PRIMARY[\s\S]*\nover there$/);
+
+      expect(main.controller.requestSwitch('manual')).toMatchObject({ ok: true });
+      await eventually(() => serving.has('m4'));
+      m4.front();
+      const alone = ask({ prompt: 'alone', sessionId }, 'B');
+      await alone.over;
+      expect(alone.text()).toMatch(/^<m4> \[bridge\][\s\S]*现在主机不在线[\s\S]*\nalone$/);
+      const again = ask({ prompt: 'again', sessionId }, 'B');
+      await again.over;
+      expect(again.text()).toBe('<m4> again');
+
+      expect(main.controller.requestSwitch('manual')).toMatchObject({ ok: true });
+      await eventually(() => serving.has('main'));
+      main.front();
+      const home = ask({ prompt: 'home', sessionId, placement: { text: 'x' } });
+      await home.over;
+      expect(home.text()).toMatch(/^<main> \[bridge\] 从这条消息起，这个会话改在主机上处理[\s\S]*\nhome$/);
     }, 60_000);
 
     it('the standby is cut off in the middle: the primary goes on with it once nothing over there can be at it any more', async () => {
