@@ -98,6 +98,39 @@ export async function runSecretsSet(
   console.log(`✓ 已加密存到 ~/.lark-channel/secrets.enc`);
 }
 
+/**
+ * `secrets import` — reads what `secrets get` prints (`{ "values": { id: … } }`)
+ * from stdin and stores every entry, so secrets move to another machine's
+ * keystore through a pipe and never touch a file or an argument list.
+ */
+export async function runSecretsImport(opts: SecretProfileOptions = {}): Promise<void> {
+  const ids = await importSecrets(await readAllStdin(), opts);
+  if (ids.length === 0) {
+    console.error('✗ stdin 里没有可导入的 secret（要 `secrets get` 的输出）');
+    process.exit(1);
+  }
+  console.log(`✓ 已加密存入 ${ids.length} 个 secret：${ids.join('、')}`);
+}
+
+export async function importSecrets(input: string, opts: SecretProfileOptions = {}): Promise<string[]> {
+  let values: unknown;
+  try {
+    values = (JSON.parse(input || '{}') as { values?: unknown }).values;
+  } catch {
+    // The parser's message can quote the input, secrets included: say nothing of it.
+    throw new Error('secrets import: stdin 不是合法的 JSON');
+  }
+  if (!values || typeof values !== 'object') return [];
+  const appPaths = await resolveSecretProfilePaths(opts);
+  const stored: string[] = [];
+  for (const [id, secret] of Object.entries(values)) {
+    if (typeof secret !== 'string' || !secret) continue;
+    await setSecret(id, secret, appPaths);
+    stored.push(id);
+  }
+  return stored;
+}
+
 export async function runSecretsList(opts: SecretProfileOptions = {}): Promise<void> {
   const appPaths = await resolveSecretProfilePaths(opts);
   const ids = await listSecretIds(appPaths);

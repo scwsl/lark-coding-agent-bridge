@@ -6,6 +6,7 @@ import { resolveAppPaths } from '../../../src/config/app-paths';
 import {
   clearKeystoreDerivedKeyCache,
   getSecret,
+  KEYSTORE_HOST_FILE,
   keystoreDerivedKeyCacheSize,
   setSecret,
 } from '../../../src/config/keystore';
@@ -16,6 +17,7 @@ import {
 } from '../../../src/config/profile-schema';
 import { secretKeyForApp } from '../../../src/config/schema';
 import {
+  importSecrets,
   removeAppSecret,
   resolveSecretAcrossProfiles,
   setAppSecret,
@@ -33,6 +35,39 @@ afterEach(async () => {
   vi.restoreAllMocks();
   clearKeystoreDerivedKeyCache();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe('moving secrets to another machine', () => {
+  it('imports what `secrets get` printed, skipping anything that is not a secret', async () => {
+    const root = await makeRoot();
+    await writeProfiles(root, 'claude-dev', ['claude-dev']);
+    const input = JSON.stringify({ protocolVersion: 1, values: { 'app-cli_x': 's1', 'claude-oauth-b': 's2', bad: 3, empty: '' } });
+
+    await expect(importSecrets(input, { rootDir: root, profile: 'claude-dev' })).resolves.toEqual(['app-cli_x', 'claude-oauth-b']);
+
+    await expect(getSecret('claude-oauth-b', resolveAppPaths({ rootDir: root, profile: 'claude-dev' }))).resolves.toBe('s2');
+  });
+
+  it('never quotes the input in an error', async () => {
+    const root = await makeRoot();
+    await expect(importSecrets('{"values":{"a":"top-secret"', { rootDir: root })).rejects.toThrow(/^(?!.*top-secret).*JSON/);
+  });
+
+  it('a pinned host name keeps the store readable when the machine is renamed', async () => {
+    const root = await makeRoot();
+    const appPaths = resolveAppPaths({ rootDir: root, profile: 'claude-dev' });
+    await mkdir(join(appPaths.keystoreSaltFile, '..'), { recursive: true });
+    const pin = join(appPaths.keystoreSaltFile, '..', KEYSTORE_HOST_FILE);
+    await writeFile(pin, 'standby\n');
+    await setSecret('k', 'v', appPaths);
+    clearKeystoreDerivedKeyCache();
+    await expect(getSecret('k', appPaths)).resolves.toBe('v');
+
+    // Without the pin the key comes from the machine's own name again.
+    clearKeystoreDerivedKeyCache();
+    await rm(pin);
+    await expect(getSecret('k', appPaths)).rejects.toThrow();
+  });
 });
 
 describe('profile-aware secrets commands', () => {

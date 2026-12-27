@@ -18,6 +18,7 @@ import {
 import { runKillCli, runPs } from './commands/ps';
 import {
   runSecretsGet,
+  runSecretsImport,
   runSecretsList,
   runSecretsRemove,
   runSecretsSet,
@@ -253,6 +254,14 @@ secrets
   .option('--profile <name>', 'profile name (defaults to active profile)')
   .action(async (opts: { appId: string; profile?: string }) => {
     await runSecretsSet(opts.appId, { profile: opts.profile });
+  });
+
+secrets
+  .command('import')
+  .description('Store the entries of a `secrets get` response read from stdin (moves secrets to another machine through a pipe)')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .action(async (opts: { profile?: string }) => {
+    await runSecretsImport({ profile: opts.profile });
   });
 
 secrets

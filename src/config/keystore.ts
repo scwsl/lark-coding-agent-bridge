@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { hostname, userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { AppPaths } from './app-paths';
 import { paths } from './paths';
 import { writeFileAtomic } from '../platform/atomic-write';
@@ -13,7 +14,9 @@ import { writeFileAtomic } from '../platform/atomic-write';
  *   ~/.lark-channel/.keystore.salt   — 32 random bytes, generated once
  *
  * Both files are chmod 0600. The encryption key is derived (PBKDF2-SHA256,
- * 100k iters) from `hostname + userInfo().username + salt`. This is
+ * 100k iters) from `hostname + userInfo().username + salt`; a `.keystore.host`
+ * file next to the salt replaces the hostname, for a machine whose name follows
+ * the network it is on (without it every network change locks the store). This is
  * **defense-in-depth against accidental disclosure** (backups, git commits,
  * log dumps) — *not* against a same-user process actively decrypting. That
  * threat needs a real OS keychain, which is out of scope for this bridge
@@ -26,6 +29,8 @@ const TAG_LEN = 16; // GCM auth tag
 const PBKDF2_ITER = 100_000;
 const FILE_VERSION = 1;
 const derivedKeyCache = new Map<string, Buffer>();
+/** Holds the name that replaces the hostname in the key, when present. */
+export const KEYSTORE_HOST_FILE = '.keystore.host';
 
 interface Envelope {
   /** base64 of 12-byte IV */
@@ -83,12 +88,23 @@ async function loadOrCreateSalt(storePaths: KeystorePaths = paths): Promise<Buff
   return salt;
 }
 
+/** The name the key is bound to: the pinned one when set, else the machine's own. */
+async function keystoreHost(storePaths: KeystorePaths): Promise<string> {
+  try {
+    const pinned = (await readFile(join(dirname(storePaths.keystoreSaltFile), KEYSTORE_HOST_FILE), 'utf8')).trim();
+    if (pinned) return pinned;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  return hostname();
+}
+
 async function deriveKey(storePaths: KeystorePaths = paths): Promise<Buffer> {
   const cacheKey = `${storePaths.keystoreSaltFile}`;
   const cached = derivedKeyCache.get(cacheKey);
   if (cached) return cached;
   const salt = await loadOrCreateSalt(storePaths);
-  const seed = `${hostname()}|${userInfo().username}`;
+  const seed = `${await keystoreHost(storePaths)}|${userInfo().username}`;
   const key = pbkdf2Sync(seed, salt, PBKDF2_ITER, KEY_LEN, 'sha256');
   derivedKeyCache.set(cacheKey, key);
   return key;
