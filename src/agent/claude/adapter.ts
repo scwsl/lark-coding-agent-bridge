@@ -24,6 +24,7 @@ import { claudeAccountName } from './account';
 import { runWithAccountFailover } from './account-failover';
 import { probeAccountQuota, refreshPickQuota } from './quota-probe';
 import type { ClaudeAccountPool, PickedAccount } from './accounts';
+import { shareProjectDir } from './project-dir';
 import { restoredSessionCost } from './session-cost';
 import { translateEvent } from './stream-json';
 
@@ -165,6 +166,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const settingsFile = settings ? writeSettingsFile(settings) : undefined;
     if (settingsFile) args.push('--settings', settingsFile.path);
 
+    shareProjectDir(opts.cwd);
     // Read before spawn: the session total Claude is about to restore.
     const costBaseline = opts.sessionId ? (restoredSessionCost(opts.sessionId, opts.cwd) ?? 0) : 0;
 

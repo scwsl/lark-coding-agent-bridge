@@ -1,6 +1,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { projectDirName, projectsDir } from './project-dir';
 
 const MARKER = Buffer.from('"type":"cost-state"');
 const NL = 0x0a;
@@ -29,12 +29,11 @@ export function restoredSessionCost(
 
 export function transcriptPath(sessionId: string, cwd: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (!/^[A-Za-z0-9-]+$/.test(sessionId)) return undefined;
-  const projects = join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects');
+  const projects = projectsDir(env);
   const name = `${sessionId}.jsonl`;
-  // Claude names a project dir after its cwd with every non-alphanumeric
-  // character turned into `-`; long paths get shortened, so fall back to a scan.
+  // Long paths get shortened, so fall back to a scan.
   if (cwd) {
-    const direct = join(projects, cwd.replace(/[^A-Za-z0-9]/g, '-'), name);
+    const direct = join(projects, projectDirName(cwd), name);
     if (existsSync(direct)) return direct;
   }
   try {

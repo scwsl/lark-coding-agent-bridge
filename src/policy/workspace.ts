@@ -1,6 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
 export type WorkingDirectoryRejectReason =
   | 'empty-requested-cwd'
@@ -31,9 +31,10 @@ export async function resolveWorkingDirectory(
     return reject('empty-requested-cwd', requestedCwd, '未指定工作目录。');
   }
 
+  const homeRealpath = await realpath(homedir()).catch(() => resolve(homedir()));
   let resolved: string;
   try {
-    resolved = await realpath(trimmed);
+    resolved = await sharedName(await realpath(trimmed), homeRealpath);
   } catch {
     return reject('path-inaccessible', requestedCwd, `工作目录不存在或不可访问：${requestedCwd}`);
   }
@@ -44,7 +45,6 @@ export async function resolveWorkingDirectory(
   }
 
   const tempRealpath = await realpath(tmpdir()).catch(() => resolve(tmpdir()));
-  const homeRealpath = await realpath(homedir()).catch(() => resolve(homedir()));
   const broad = classifyHighRiskWorkingDirectory(resolved, requestedCwd, tempRealpath, homeRealpath);
   if (broad) return broad;
 
@@ -53,6 +53,20 @@ export async function resolveWorkingDirectory(
     requestedCwd,
     cwdRealpath: resolved,
   };
+}
+
+/**
+ * Sessions are found by their working directory, also on the other machine of
+ * a pair. Where `~/Desktop` is a symlink there (macOS keeps daemons out of the
+ * real one), a directory below it still goes by the name it has everywhere.
+ */
+async function sharedName(real: string, home: string): Promise<string> {
+  for (const folder of ['Desktop', 'Documents', 'Downloads']) {
+    const name = join(home, folder);
+    const target = await realpath(name).catch(() => name);
+    if (target !== name && `${real}${sep}`.startsWith(`${target}${sep}`)) return join(name, real.slice(target.length));
+  }
+  return real;
 }
 
 function reject(
