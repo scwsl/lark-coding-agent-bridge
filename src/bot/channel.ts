@@ -2733,6 +2733,8 @@ async function submitBatchRun(
   const { execution, cwdRealpath: cwd } = flow;
   // Written before the first token so a hard kill at any point after this
   // leaves a trace the next process can act on.
+  const resumedRun = batch.some((m) => m.rawContentType === AUTO_RESUME_CONTENT_TYPE);
+  const crashes = autoResumer?.crashesOf(scope, resumedRun) ?? 0;
   const chatName = mode === 'p2p' ? undefined : controls.knownChats?.find(c => c.id === chatId)?.name;
   runs?.start({
     runId: execution.runId,
@@ -2754,6 +2756,7 @@ async function submitBatchRun(
       chatType: resumeChatType(lastMsg, mode),
       locale: detectLocale(batch.map((m) => m.content)),
     },
+    ...(crashes ? { crashes } : {}),
   });
   deps.onRecorded?.();
   activePolicyFingerprints.set(scope, flow.policy.policyFingerprint);
@@ -2855,7 +2858,6 @@ async function submitBatchRun(
   // A task the plan quota stops is resumed by the bridge once the quota resets
   // (see AutoResumer) — unless resuming already failed MAX_AUTO_RESUMES times
   // in a row. The paused card says which of the two will happen.
-  const resumedRun = batch.some((m) => m.rawContentType === AUTO_RESUME_CONTENT_TYPE);
   const resumeAttempt = autoResumer?.nextAttempt(scope, resumedRun) ?? 1;
   const canAutoResume = Boolean(autoResumer) && resumeAttempt <= MAX_AUTO_RESUMES;
   const withAutoResume = (state: RunState): RunState =>
@@ -3010,6 +3012,7 @@ async function submitBatchRun(
     replyMode,
     cotMessages,
     cotEnabled,
+    crashes,
     resumeAttempt,
     canAutoResume,
     locale,
@@ -3567,6 +3570,7 @@ async function runTakenBatch(
     replyMode,
     cotMessages,
     cotEnabled,
+    crashes,
     resumeAttempt,
     canAutoResume,
     locale,
@@ -3665,6 +3669,7 @@ async function runTakenBatch(
           ...(run.runLimit.limitType ? { limitType: run.runLimit.limitType } : {}),
           locale,
           attempt: resumeAttempt,
+          ...(crashes ? { crashes } : {}),
           createdAt: Date.now(),
         });
       } else if (run.runTerminal === 'paused') {
@@ -3703,6 +3708,7 @@ async function runTakenBatch(
             ...(handle.ledger ? { ledger: handle.ledger } : {}),
             reason,
             attempt: resumeAttempt,
+            ...(crashes ? { crashes } : {}),
             createdAt: Date.now(),
           });
           if (killed) {
@@ -3802,13 +3808,20 @@ function resumeChatType(msg: NormalizedMessage, mode: ChatMode): 'p2p' | 'group'
 /**
  * A resume for a run record left behind by a shutdown or crash. Every run
  * qualifies; one with a task ledger resumes from it, the rest from context.
+ * Not one the bridge keeps dying under (`restart`: nobody shut it down) —
+ * that task may be what kills it. Orderly shutdowns do not count.
  */
-function interruptedResumeFor(
+export function interruptedResumeFor(
   rec: RunRecord,
   reason: 'restart' | 'shutdown' | 'moved',
   now: number = Date.now(),
 ): PendingResume | undefined {
   if (!rec.resumeAs) return undefined;
+  const crashes = (rec.crashes ?? 0) + (reason === 'restart' ? 1 : 0);
+  if (crashes > MAX_INTERRUPT_RESUMES) {
+    log.warn('auto-resume', 'crash-gave-up', { scope: rec.scope, crashes });
+    return undefined;
+  }
   return {
     scope: rec.scope,
     chatId: rec.chatId,
@@ -3823,6 +3836,7 @@ function interruptedResumeFor(
     ...(rec.ledger ? { ledger: rec.ledger } : {}),
     reason,
     attempt: 1,
+    ...(crashes ? { crashes } : {}),
     createdAt: now,
   };
 }
@@ -3844,7 +3858,7 @@ async function resumeInterruptedRecords(
 }
 
 /** The message an auto-resume feeds into the scope, as if the starter sent it. */
-function autoResumeMessage(resume: PendingResume): NormalizedMessage {
+export function autoResumeMessage(resume: PendingResume): NormalizedMessage {
   return {
     // Reply to the message the paused task answered, so the new card sits
     // under the same question.

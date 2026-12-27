@@ -32,13 +32,12 @@ export interface RunRecord {
   ownerPid: number;
   /** Dual host: the machine that pid belongs to. A record of the other machine is an orphan here. */
   host?: string;
-  /**
-   * Who the run would be resumed for, recorded only for runs the bot owner
-   * started — the only ones resumed without being asked again.
-   */
+  /** Who the run is resumed for after a restart; access is re-checked then. */
   resumeAs?: { senderId: string; senderName?: string; chatType: 'p2p' | 'group' | 'topic'; locale?: 'zh' | 'en' };
   /** The task ledger the agent announced (see the system prompt), once it did. */
   ledger?: string;
+  /** Times the bridge died under this task before this run; absent when none. */
+  crashes?: number;
 }
 
 /**

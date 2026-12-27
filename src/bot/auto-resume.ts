@@ -69,6 +69,8 @@ export interface PendingResume {
   reason?: 'killed' | 'restart' | 'shutdown' | 'moved';
   /** 1 for the first resume of a task, +1 each time a resume hits the quota again. */
   attempt: number;
+  /** Times the bridge has died under this task (see `MAX_INTERRUPT_RESUMES`). */
+  crashes?: number;
   createdAt: number;
 }
 
@@ -95,8 +97,8 @@ export interface AutoResumerOptions {
  */
 export class AutoResumer {
   private resumes = new Map<string, PendingResume>();
-  /** Attempt number of the resume that last fired per scope, to chain retries. */
-  private readonly fired = new Map<string, number>();
+  /** The resume that last fired per scope, to chain its counts into the next one. */
+  private readonly fired = new Map<string, { attempt: number; crashes: number }>();
   private timer: NodeJS.Timeout | undefined;
   private readonly file: JsonFile;
   private readonly now: () => number;
@@ -145,7 +147,12 @@ export class AutoResumer {
 
   /** Attempt number the next pause in `scope` should carry. */
   nextAttempt(scope: string, resumedRun: boolean): number {
-    return resumedRun ? (this.fired.get(scope) ?? 0) + 1 : 1;
+    return resumedRun ? (this.fired.get(scope)?.attempt ?? 0) + 1 : 1;
+  }
+
+  /** Times the bridge already died under the task a run in `scope` works on. */
+  crashesOf(scope: string, resumedRun: boolean): number {
+    return resumedRun ? (this.fired.get(scope)?.crashes ?? 0) : 0;
   }
 
   async schedule(resume: PendingResume): Promise<void> {
@@ -184,7 +191,7 @@ export class AutoResumer {
     if (due.length === 0) return;
     for (const r of due) {
       this.resumes.delete(r.scope);
-      this.fired.set(r.scope, r.attempt);
+      this.fired.set(r.scope, { attempt: r.attempt, crashes: r.crashes ?? 0 });
     }
     await this.persist();
     for (const r of due) {
