@@ -23,7 +23,7 @@ import { dirname, join, normalize, relative } from 'node:path';
 const root = process.cwd();
 
 const LAYER_BY_DIR: Record<string, number> = {
-  app: 6, cli: 6, ui: 6, daemon: 6, terminal: 6,
+  app: 6, cli: 6, ui: 6, daemon: 6, terminal: 6, ha: 6,
   bot: 5,
   commands: 4, scheduler: 4, meeting: 4, dream: 4, card: 4,
   runtime: 3,
