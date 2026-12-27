@@ -239,16 +239,19 @@ program
 
 const ha = program.command('ha').description('Two machines hosting one bot (docs/ha.md)');
 
-ha.command('status').description('Show who is on duty and how this machine sees the other one').action(async () => {
-  await runHaStatus();
-});
+ha.command('status')
+  .description('Show who is on duty and how this machine sees the other one')
+  .option('--drill', 'of a drill that is running')
+  .action(async (opts: { drill?: boolean }) => {
+    await runHaStatus(opts);
+  });
 
 ha.command('switch').description('Hand duty over to the other machine, or take it back').action(async () => {
   await runHaSwitch();
 });
 
 ha.command('init')
-  .description('Write the first row of the board')
+  .description('Give the first term to this machine, the primary')
   .option('--table <id>', 'another table than the one in ha.json')
   .option('--profile <name>', 'profile whose app credentials to use')
   .action(async (opts: { table?: string; profile?: string }) => {
@@ -260,8 +263,9 @@ ha.command('drill')
   .requiredOption('--table <id>', 'Base table used instead of the real one')
   .option('--machine <name>', 'name on the board')
   .option('--witness <message>', 'message whose reactions serve as the second channel')
+  .option('--sync', 'also copy the files, from the primary to the standby')
   .option('--profile <name>', 'profile whose app credentials to use')
-  .action(async (opts: { table: string; machine?: string; witness?: string; profile?: string }) => {
+  .action(async (opts: { table: string; machine?: string; witness?: string; sync?: boolean; profile?: string }) => {
     await runHaDrill(opts);
   });
 

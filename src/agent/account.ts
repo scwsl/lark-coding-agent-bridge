@@ -87,6 +87,11 @@ export function startAgentWindowStagger(
   return startWindowStagger({ pool: claudeAccountPool(profileDir) });
 }
 
+/** Subscription accounts this machine has no login for (one of two machines sharing the list). */
+export function leaveOutAccounts(profileConfig: Pick<ProfileConfig, 'agentKind'>, profileDir: string, ids: readonly string[]): void {
+  if (profileConfig.agentKind === 'claude') claudeAccountPool(profileDir).leaveOut(new Set(ids));
+}
+
 function clock(at: number): string {
   const d = new Date(at);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;

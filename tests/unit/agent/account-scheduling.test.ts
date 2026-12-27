@@ -410,3 +410,15 @@ describe('account failover with scheduling', () => {
     expect(pool.scheduler.sessionSize('s1')).toBe('XL');
   });
 });
+
+describe('accounts one machine has no login for', () => {
+  it('are left out there, whatever the shared list says, and counted again when they are back', async () => {
+    const { pool } = await schedPool({ a: 10, b: 20 });
+    expect(pool.accounts().map(({ id }) => id)).toEqual(['a', 'b']);
+    pool.leaveOut(new Set(['a', 'default']));
+    expect(pool.accounts().map(({ id }) => id)).toEqual(['b']);
+    expect(pool.pickFor('S').account?.id).toBe('b');
+    pool.leaveOut(new Set());
+    expect(pool.accounts().map(({ id }) => id)).toEqual(['a', 'b']);
+  });
+});

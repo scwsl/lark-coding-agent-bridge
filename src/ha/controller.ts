@@ -195,7 +195,7 @@ export class HaController implements DutySource {
   private lastBeat = 0;
   private terms = 0;
   /** Primary: the other machine's last promise. */
-  private lastGrant: { at: Moment; fit: boolean } | undefined;
+  private lastGrant: { at: Moment; fit: boolean; unfit?: string } | undefined;
   /** Standby: last promise given. */
   private lastHeard: Moment | undefined;
   private lastAsked: Moment | undefined;
@@ -254,6 +254,18 @@ export class HaController implements DutySource {
     return this.directWorks();
   }
 
+  /** On duty, with nobody to take over should something happen: why. */
+  peerTrouble(): string | undefined {
+    if (this.phaseNow !== 'on') return undefined;
+    if (!this.directWorks()) return '联系不上';
+    return this.lastGrant?.fit ? undefined : (this.lastGrant?.unfit ?? '现在接不了班');
+  }
+
+  /** The other machine is on duty and can be reached. */
+  peerServes(): boolean {
+    return !this.holds() && (this.peerSeen?.status.phase === 'on' || this.peerSeen?.status.phase === 'handing-over');
+  }
+
   state(): DutyState {
     if (!this.holds()) return 'off';
     return this.lease.valid() ? 'on' : 'suspended';
@@ -303,12 +315,14 @@ export class HaController implements DutySource {
   /** The primary renews its term here. */
   onBeat(request: BeatRequest): BeatReply {
     const top = this.board?.top;
+    const health = this.deps.service.health();
     const reply = (granted: boolean): BeatReply => ({
       granted,
       epoch: this.knownEpoch(),
       ...(top ? { holder: top.holder } : {}),
       phase: this.phaseNow,
-      fit: this.deps.service.health().ok,
+      fit: health.ok,
+      ...(health.reason ? { unfit: health.reason } : {}),
     });
     // Never promise while on duty, while trying, or before knowing what the board says.
     if (this.holds() || this.trying || !this.board) return reply(false);
@@ -430,6 +444,10 @@ export class HaController implements DutySource {
     return this.lastGrant !== undefined && elapsedAtMost(this.deps.clock, this.lastGrant.at) < this.every.beatMs * 2.5;
   }
 
+  private granted({ fit, unfit }: BeatReply): void {
+    this.lastGrant = { at: this.deps.clock.now(), fit, ...(unfit ? { unfit } : {}) };
+  }
+
   private peerReady(): boolean {
     return this.directWorks() && this.lastGrant?.fit === true;
   }
@@ -455,7 +473,7 @@ export class HaController implements DutySource {
     const reply = await peer.beat({ from: this.deps.machine, epoch: term.epoch, beat: this.lastBeat });
     if (reply.granted) {
       if (!this.lease.promised(term.epoch, sentAt)) return;
-      this.lastGrant = { at: this.deps.clock.now(), fit: reply.fit };
+      this.granted(reply);
       if (this.phaseNow === 'suspended' && this.lease.valid()) this.resume('direct');
     } else if (reply.epoch > term.epoch) {
       // It knows of a later term than ours: find out whose, right away.
@@ -740,7 +758,7 @@ export class HaController implements DutySource {
         if (!reply.granted || this.board || this.phaseNow !== 'starting') return;
         this.lease.win(term, sentAt);
         if (!this.lease.valid()) return this.lease.drop();
-        this.lastGrant = { at: this.deps.clock.now(), fit: reply.fit };
+        this.granted(reply);
         this.deps.log('info', 'taken-up-without-board', { epoch: term.epoch });
         this.begin({ epoch: term.epoch, silent: false, silentMs: 0, first: true });
       },

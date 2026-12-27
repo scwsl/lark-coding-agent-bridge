@@ -1,0 +1,116 @@
+import { leaveOutAccounts } from '../agent/account';
+import type { AppPaths } from '../config/app-paths';
+import type { ProfileConfig } from '../config/profile-schema';
+import type { AppConfig } from '../config/schema';
+import { resolveAppSecret } from '../config/secret-resolver';
+import { installDuty, type StopMode } from '../runtime/duty';
+import type { HaConfig } from './config';
+import { FeishuApi } from './feishu';
+import { Freezer } from './freeze';
+import { Health } from './health';
+import { Notices } from './notices';
+import { Pair } from './pair';
+import { PeerWatch } from './peer-watch';
+import { BridgeDuty } from './service';
+import { FileSync } from './sync/setup';
+
+/** Behind by more than this, the primary first catches up and only then asks for duty back. */
+const BEHIND_MS = 10 * 60_000;
+
+/** The Supervisor, as far as the pair is concerned. */
+export interface PairHost {
+  startProfile(profile: string): Promise<void>;
+  shutdown(mode?: StopMode): Promise<void>;
+  activity(): { active: number; waiting: number };
+  channelFor(profile: string): { getConnectionStatus?(): { state: string } | undefined } | undefined;
+}
+
+export interface PairSetup {
+  cfg: AppConfig;
+  profileConfig: ProfileConfig;
+  appPaths: AppPaths;
+  version: string;
+}
+
+/**
+ * One machine of a pair: puts the parts in `src/ha/` together and starts
+ * them. From here on the host is started and stopped by whoever is on duty,
+ * not by the caller, who only gets to end it all.
+ */
+export async function runPair(config: HaConfig, host: PairHost, { cfg, profileConfig, appPaths, version }: PairSetup): Promise<{ stop(): Promise<void> }> {
+  const { rootDir, profile, profileDir } = appPaths;
+  const api = new FeishuApi({
+    tenant: cfg.accounts.app.tenant,
+    appId: cfg.accounts.app.id,
+    secret: () => resolveAppSecret(cfg, appPaths),
+  });
+  const notices = new Notices({
+    api,
+    ...(config.owner ? { owner: config.owner } : {}),
+    ...(config.journal ? { journal: config.journal } : {}),
+  });
+  leaveOutAccounts(profileConfig, profileDir, config.limits?.accounts ?? []);
+
+  const sync = await FileSync.create({
+    appPaths,
+    ...(config.peer ? { peer: config.peer } : {}),
+    mayReceive: () => pair.controller.mayReceive(),
+  });
+  const { engine, mark } = sync;
+  const health = new Health({
+    reachable: () => api.reachable(),
+    connected: () => {
+      const channel = host.channelFor(profile);
+      return channel ? channel.getConnectionStatus?.()?.state === 'connected' : undefined;
+    },
+    ...(config.probe ? { probe: config.probe } : {}),
+    blocked: () => {
+      if (!engine) return mark.ready ? undefined : '数据还没有完整同步过';
+      const behind = pair.controller.peerServes() && (engine.status().fetchedAt ?? 0) < Date.now() - BEHIND_MS;
+      return behind ? '从机上的改动还没取完' : undefined;
+    },
+    dir: rootDir,
+  });
+  const pair: Pair = new Pair({
+    config,
+    api,
+    service: new BridgeDuty({
+      host,
+      profile,
+      profileDir,
+      role: config.role,
+      freezer: new Freezer(() => [pair.tunnel?.pid, sync.tunnel?.pid]),
+      health,
+      notices,
+      copy: sync.copy,
+    }),
+    rootDir,
+    version,
+    routes: {
+      ...sync.routes,
+      details: () => ({ ...pair.controller.status(), ...pair.controller.details(), sync: sync.status() }),
+    },
+    intakes: sync.intakes,
+  });
+
+  installDuty(pair.controller);
+  health.start();
+  await pair.start();
+  await sync.start();
+  const watch = new PeerWatch({
+    trouble: () => pair.controller.peerTrouble(),
+    relevant: () => config.role === 'primary' && pair.controller.phase === 'on',
+    send: (text) => void notices.send(text),
+  });
+  const watching = setInterval(() => watch.tick(), 30_000);
+
+  return {
+    async stop() {
+      clearInterval(watching);
+      // Stops the bridge, keeps the term: a restart takes it up again. The gate stays shut.
+      await pair.stop();
+      await sync.stop();
+      health.stop();
+    },
+  };
+}

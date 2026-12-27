@@ -3,7 +3,7 @@ import type { TermStatus } from './board';
 /**
  * The direct link between the two machines: faster than the board and the
  * way state is handed over, but never what decides who is on duty. The
- * primary always calls, the standby answers (see peer-server.ts).
+ * primary always calls, the standby answers (see peer-link.ts).
  */
 export type HaPhase =
   | 'starting'
@@ -33,6 +33,8 @@ export interface BeatReply {
   phase: HaPhase;
   /** Whether it could do the work if it had to. */
   fit: boolean;
+  /** Why not. */
+  unfit?: string;
 }
 
 export interface PeerStatus {

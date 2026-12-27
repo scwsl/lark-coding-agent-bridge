@@ -1,7 +1,9 @@
+import { execFile } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { servePeer } from '../../../src/ha/peer-link';
 import { SyncEngine, type SyncDeps, type SyncTree } from '../../../src/ha/sync/engine';
@@ -69,8 +71,58 @@ const kept = (side: 'A' | 'B', dir: 'trash' | 'conflicts') => {
     .map((f) => join(f.parentPath, f.name).slice(base.length + 1).split('/').slice(2).join('/'));
 };
 const json = (value: unknown) => JSON.stringify(value);
+/** How often this process has the file open: one never closed ends the process when it is collected. */
+const openFiles = async (path: string) => {
+  const { stdout } = await promisify(execFile)('lsof', ['-p', String(process.pid), '-Fn']).catch((err: { stdout: string }) => err);
+  return stdout.split('\n').filter((line) => line.endsWith(path)).length;
+};
 
 describe('files that either machine may change', () => {
+  it('leaves files over the limit of a tree where they are, and does not wait for them', async () => {
+    const { engine, make } = await setup();
+    put('A', 'notes/small', '1');
+    put('A', 'notes/big', 'x'.repeat(2_000));
+    put('B', 'notes/big-too', 'y'.repeat(2_000));
+    const limited = make({ trees: [{ name: 'notes', path: 'notes', max: 1_000 }] });
+    expect(await limited.round()).toBe(true);
+    expect([has('B', 'notes/small'), has('B', 'notes/big'), has('A', 'notes/big-too')]).toEqual([true, false, false]);
+    expect(limited.status()).toMatchObject({ outstanding: 0, tooBig: 2, stuck: [] });
+    // Grown over it since: what the other machine has stays as it was.
+    put('A', 'notes/small', 'z'.repeat(1_500));
+    await limited.round();
+    expect(get('B', 'notes/small')).toBe('1');
+    await limited.stop();
+    await engine.round();
+    expect(get('A', 'notes/big-too')).toHaveLength(2_000);
+  });
+
+  it('says separately what it has from the other machine: that alone decides whether this one can take over', async () => {
+    const { engine, duty } = await setup();
+    put('B', 'notes/theirs', '1');
+    duty.there = true;
+    put('A', 'notes/ours', '1');
+    expect(await engine.round()).toBe(false);
+    const { fetchedAt, filesAt, outstanding } = engine.status();
+    expect(get('A', 'notes/theirs')).toBe('1');
+    expect(fetchedAt).toBeGreaterThan(Date.now() - 5_000);
+    expect(filesAt).toBeUndefined();
+    expect(outstanding).toBe(1);
+  });
+
+  it('closes the file it was reading when the other side gives up in the middle', async () => {
+    const { engine } = await setup();
+    put('A', 'notes/long', 'x'.repeat(3_000_000));
+    const source = new LocalSide(join(root, 'A'));
+    const stream = await source.give([{ path: 'notes/long' }]);
+    let opened = 0;
+    for await (const _ of stream) if (++opened === 1) break;
+    expect(stream.destroyed).toBe(true);
+    expect(await openFiles(abs('A', 'notes/long'))).toBe(0);
+    source.close();
+    await engine.round();
+    expect(await openFiles(abs('A', 'notes/long'))).toBe(0);
+  });
+
   it('copies new, changed and deleted ones in both directions, content, time and permissions', async () => {
     const { engine } = await setup();
     put('A', 'notes/a.md', 'from A');

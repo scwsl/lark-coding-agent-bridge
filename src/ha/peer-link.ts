@@ -4,6 +4,7 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { log } from '../core/logger';
+import { trackAgentChild } from '../platform/child-ledger';
 import type { PeerAddress } from './config';
 import type { PeerClient } from './peer';
 
@@ -195,10 +196,12 @@ export class Tunnel {
     const startedAt = Date.now();
     const child = spawn(
       'ssh',
-      ['-N', '-T', ...sshOptions(this.peer), '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes', ...this.forwards, this.peer.ssh],
+      ['-N', '-T', '-C', ...sshOptions(this.peer), '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes', ...this.forwards, this.peer.ssh],
       { stdio: ['ignore', 'ignore', 'pipe'] },
     );
     this.child = child;
+    // Should this process be killed, the next one ends the connection it leaves behind.
+    trackAgentChild(child, 'ssh');
     let said = '';
     child.stderr?.on('data', (chunk: Buffer) => (said = (said + chunk.toString()).slice(-400)));
     child.once('error', (err) => (said = String(err)));

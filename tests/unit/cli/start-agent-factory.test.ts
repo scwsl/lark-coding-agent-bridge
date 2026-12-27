@@ -89,7 +89,9 @@ describe('start runtime agent factory', () => {
     // the uncaught-exception path (exit 1, see crash-exit.ts).
     const source = await readFile(join(process.cwd(), 'src/cli/commands/start.ts'), 'utf8');
     const closeStart = source.indexOf('const close = async');
-    const supervisorIndex = source.indexOf('await supervisor.shutdown()', closeStart);
+    // One of a pair stops through its controller, which stops the supervisor (ha/service.ts).
+    expect(source).toContain('stop: () => Promise<void> = () => supervisor.shutdown()');
+    const supervisorIndex = source.indexOf('await stop()', closeStart);
     const stopStart = source.indexOf('const shutdown = async', closeStart);
     const closeCallIndex = source.indexOf('await close()', stopStart);
     const exitIndex = source.indexOf('process.exit(0)', stopStart);

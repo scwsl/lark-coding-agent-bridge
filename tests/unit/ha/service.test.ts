@@ -77,7 +77,6 @@ function setup(role: HaRole, over: Partial<BridgeDutyDeps> = {}) {
     profile: 'claude',
     profileDir: dir,
     role,
-    label: (machine) => machine,
     freezer: { freeze: () => log.push('freeze'), thaw: () => log.push('thaw'), kill: () => log.push('kill') },
     health: { current: () => ({ ok: true }) },
     notices: { send: async (text) => void said.push(text) },
@@ -139,6 +138,14 @@ describe('BridgeDuty', () => {
     const summary = JSON.stringify({ at: T0, taken: [], runs: [{ messageId: 'om_1' }, { messageId: 'om_2' }] });
     standby.duty.notify({ type: 'took-over', previous: term({ summary }), silentMs: 170_000 });
     expect(standby.said[0]).toContain('主机联系不上（约 3 分钟没有动静），已由从机接班。正在接着处理：没做完的任务 2 个、排队的消息 2 条。');
+
+    expect(standby.said[0]).not.toContain('截止');
+    const behind = setup('standby', {
+      copy: { fetch: async () => {}, deliver: async () => {}, completeAt: () => new Date(2027, 0, 2, 3, 4).getTime(), takeConflicts: () => [] },
+      now: () => new Date(2027, 0, 2, 9).getTime(),
+    });
+    behind.duty.notify({ type: 'took-over', previous: term(), silentMs: 170_000 });
+    expect(behind.said[0]).toContain('注意：从机手里的数据截止到 1/2 03:04，之后的内容要等主机恢复才看得到。');
 
     const primary = setup('primary', {
       copy: { fetch: async () => {}, deliver: async () => {}, completeAt: () => 0, takeConflicts: () => ['.occam/a.md'] },

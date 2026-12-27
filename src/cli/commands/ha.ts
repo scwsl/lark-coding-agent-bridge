@@ -6,21 +6,27 @@ import { resolveProfileRuntime } from '../../app/profile-runtime';
 import { loadHaConfig, type HaConfig } from '../../ha/config';
 import type { DutyService } from '../../ha/controller';
 import { BaseBoard, FeishuApi } from '../../ha/feishu';
-import { haSocketPath, Pair } from '../../ha/pair';
+import { takeFirstTerm } from '../../ha/first-term';
+import { loadHaMemory } from '../../ha/memory';
+import { haSocketPath, haStatePath, Pair } from '../../ha/pair';
 import { callPeer } from '../../ha/peer-link';
+import { FileSync } from '../../ha/sync/setup';
+
+/** Prefix of the files and sockets of a drill. */
+const DRILL = 'ha-drill';
 
 interface HaOptions {
   profile?: string;
 }
 
-/** `ha status`: what this machine believes, straight from the running bridge. */
-export async function runHaStatus(): Promise<void> {
+/** `ha status`: what this machine believes, straight from the running bridge (or drill). */
+export async function runHaStatus(opts: { drill?: boolean } = {}): Promise<void> {
   const { rootDir } = resolveAppPaths();
-  if (!(await loadHaConfig(rootDir))) {
+  if (!opts.drill && !(await loadHaConfig(rootDir))) {
     console.log('这台机器没有启用双机（没有 ha.json，或 enabled 不是 true）。');
     return;
   }
-  console.log(JSON.stringify(await callPeer(haSocketPath(rootDir), 'details'), null, 2));
+  console.log(JSON.stringify(await callPeer(haSocketPath(rootDir, opts.drill ? DRILL : undefined), 'details'), null, 2));
 }
 
 /** `ha switch`: hand duty over, or take it back. */
@@ -31,20 +37,21 @@ export async function runHaSwitch(): Promise<void> {
   if (!reply.ok) process.exitCode = 1;
 }
 
-/** `ha init`: the first row of the board, so that the first machine to start need not wait for silence. */
+/** `ha init`, on the primary, before the pair is started for the first time: the first term is this machine's. */
 export async function runHaInit(opts: HaOptions & { table?: string }): Promise<void> {
-  const config = await loadHaConfig(resolveAppPaths().rootDir, true);
-  if (!config) throw new Error('需要先写好 ha.json');
+  const { rootDir } = resolveAppPaths();
+  const config = await loadHaConfig(rootDir, true);
+  if (config?.role !== 'primary') throw new Error('在主机上执行，并先写好 ha.json');
   const board = new BaseBoard(await haFeishuApi(opts.profile), { ...config.board, ...(opts.table ? { table: opts.table } : {}) });
-  const rows = await board.read();
-  if (rows.length > 0) {
-    console.log(`值班表已有记录（最新任期 ${rows[0]!.epoch}，${rows[0]!.holder}，${rows[0]!.status}），不用初始化。`);
+  const memory = loadHaMemory(haStatePath(rootDir), (err) => {
+    throw err;
+  });
+  const before = await takeFirstTerm(board, memory, config.machine);
+  if (before) {
+    console.log(`值班表已有记录（最新任期 ${before.epoch}，${before.holder}，${before.status}），不用初始化。`);
     return;
   }
-  const outcome = await board.create({
-    epoch: 1, holder: 'setup', status: 'released', startedAt: Date.now(), beat: Date.now(), nonce: 'setup', reason: 'setup', summary: '',
-  });
-  console.log(outcome === 'created' ? '已写入起始记录。' : '起始记录之前写过又被删了：直接启动即可，首次上岗要多等几分钟。');
+  console.log(`第 1 任已登记给${config.labels[config.machine] ?? config.machine}。`);
 }
 
 async function haFeishuApi(profile?: string, viaFetch?: typeof fetch): Promise<FeishuApi> {
@@ -83,8 +90,11 @@ class Faults {
  * `ha drill`: this machine's half of the pair with everything real — board,
  * reactions, tunnel, clocks — except the bot: being on duty only means saying
  * so. Uses its own table and sockets, so it can run next to the real thing.
+ *
+ * With `sync` the files are kept the same for real, always from the primary
+ * to the standby: how the standby gets its first copy before it ever serves.
  */
-export async function runHaDrill(opts: HaOptions & { table: string; machine?: string; witness?: string }): Promise<void> {
+export async function runHaDrill(opts: HaOptions & { table: string; machine?: string; witness?: string; sync?: boolean }): Promise<void> {
   const { rootDir } = resolveAppPaths();
   const base = await loadHaConfig(rootDir, true);
   if (!base) throw new Error('需要先写好 ha.json');
@@ -111,15 +121,28 @@ export async function runHaDrill(opts: HaOptions & { table: string; machine?: st
     health: () => ({ ok: true }),
     notify: (event) => say(`notify:${event.type}`),
   };
-  const pair = new Pair({
+  const { appPaths } = await resolveProfileRuntime({ allowBootstrap: false, ...(opts.profile ? { profile: opts.profile } : {}) });
+  const sync = opts.sync
+    ? await FileSync.create({
+        appPaths,
+        ...(config.peer ? { peer: config.peer } : {}),
+        name: DRILL,
+        // Whoever the drill has on duty: the real bridge runs on the primary.
+        mayReceive: () => config.role === 'standby',
+      })
+    : undefined;
+  const pair: Pair = new Pair({
     config,
     api: await haFeishuApi(opts.profile, faults.fetch),
     service: pretend,
     rootDir,
     version: pkg.version,
-    name: 'ha-drill',
+    name: DRILL,
     log: (level, event, fields) => say(event, { level, ...fields }),
+    ...(sync ? { intakes: sync.intakes } : {}),
     routes: {
+      ...sync?.routes,
+      details: () => ({ ...pair.controller.status(), ...pair.controller.details(), sync: sync?.status() }),
       // `curl --unix-socket ~/.lark-channel/ha-drill.sock -d '{"what":"net","seconds":60}' http://x/fault`
       fault: ({ what, seconds }) => {
         const [name, time] = [String(what), Number(seconds ?? 60)];
@@ -151,6 +174,7 @@ export async function runHaDrill(opts: HaOptions & { table: string; machine?: st
     }, 500);
   };
   await pair.start();
+  await sync?.start();
   say('up', { machine: config.machine, role: config.role });
   let last = '';
   setInterval(() => {
@@ -161,6 +185,7 @@ export async function runHaDrill(opts: HaOptions & { table: string; machine?: st
   await new Promise<void>((resolve) => {
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, resolve);
   });
+  await sync?.stop();
   await pair.stop();
   say('down');
   process.exit(0);

@@ -110,6 +110,11 @@ export class Tree {
     return !this.skip.hits(path) && (!this.only || this.only.hits(path));
   }
 
+  /** Covered, or a directory that something covered may be in. */
+  private concerns(path: string): boolean {
+    return !this.skip.hits(path) && (!this.only || this.only.hits(path) || this.only.mayHitBelow(path));
+  }
+
   private report(since: string | undefined): Changes {
     const [id, revision] = since?.split(':') ?? [];
     const from = id === this.id ? Number(revision) : -1;
@@ -145,7 +150,7 @@ export class Tree {
     try {
       const watcher = watch(this.root, { recursive: true }, (_event, name) => {
         if (name === null) this.fullAt = undefined;
-        else if (!this.skip.hits(name)) this.dirty.add(name.normalize('NFC'));
+        else if (this.concerns(name)) this.dirty.add(name.normalize('NFC'));
       });
       watcher.on('error', (err) => {
         log.warn('ha-sync', 'watch-failed', { root: this.spec.path, err: String(err) });
@@ -200,10 +205,9 @@ export class Tree {
       // One spelling per file: the file system takes either, events and listings may differ.
       const name = item.name.normalize('NFC');
       const path = dir ? `${dir}/${name}` : name;
-      if (this.skip.hits(path)) continue;
       if (item.isDirectory()) {
-        if (!this.only || this.only.hits(path) || this.only.mayHitBelow(path)) await this.walk(path, into);
-      } else if ((item.isFile() || item.isSymbolicLink()) && (!this.only || this.only.hits(path))) files.push(path);
+        if (this.concerns(path)) await this.walk(path, into);
+      } else if ((item.isFile() || item.isSymbolicLink()) && this.covers(path)) files.push(path);
     }
     for (let i = 0; i < files.length; i += 64) {
       await Promise.all(

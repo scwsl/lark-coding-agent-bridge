@@ -5,7 +5,7 @@ import { ProcessPool, type PoolWait } from './process-pool';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { log } from '../core/logger';
 import { agentDescriptor, isAgentKind } from '../agent/registry';
-import { dutySettled } from './duty';
+import { dutySettled, dutyState } from './duty';
 import { RunRejected, SpawnFailed } from './errors';
 import type { RunGuard } from '../policy/owner-guard';
 import { isTerminalEvent, ProcessSession } from './process-session';
@@ -173,7 +173,8 @@ export class RunExecutor {
     if (input.policy.expiresAt <= this.now()) {
       throw new RunRejected('policy-expired', 'run policy expired before spawn');
     }
-    const refused = await this.notNow();
+    if (dutyState() === 'suspended') await dutySettled();
+    const refused = this.refusal();
     if (refused) throw refused;
     const releaseScope = this.activeRuns.reserve(input.scopeId);
     if (!releaseScope) {
@@ -185,7 +186,8 @@ export class RunExecutor {
       releaseScope();
       throw new RunRejected('pool-full', 'process pool is full');
     }
-    const refusedAfterWait = await this.notNow();
+    if (dutyState() === 'suspended') await dutySettled();
+    const refusedAfterWait = this.refusal();
     if (refusedAfterWait) {
       release();
       releaseScope();
@@ -288,7 +290,8 @@ export class RunExecutor {
         if (err instanceof SpawnFailed) throw err;
         throw new SpawnFailed('agent prepare failed', err, 'agent-prepare-failed');
       }
-      const refusedAtLast = await this.notNow();
+      if (dutyState() === 'suspended') await dutySettled();
+      const refusedAtLast = this.refusal();
       if (refusedAtLast) {
         release();
         releaseScope();
@@ -396,9 +399,9 @@ export class RunExecutor {
     };
   }
 
-  /** Why a run may not start now. Waits while it is unclear which machine is on duty (dual host). */
-  private async notNow(): Promise<RunRejected | undefined> {
-    if (!(await dutySettled())) return new RunRejected('reconnect-in-progress', 'the other machine is on duty');
+  /** Why a run may not start now. */
+  private refusal(): RunRejected | undefined {
+    if (dutyState() !== 'on') return new RunRejected('reconnect-in-progress', 'the other machine is on duty');
     if (!this.activeRuns.newRunsPaused()) return undefined;
     return new RunRejected(
       'reconnect-in-progress',

@@ -28,6 +28,7 @@ export class ClaudeAccountPool {
   private config: ClaudeAccountsConfig = defaultAccountsConfig();
   private configStamp: number | undefined;
   private tokens = new Map<string, string>();
+  private absent: ReadonlySet<string> = new Set();
   private state: Record<string, AccountQuotaState> | undefined;
   private writing: Promise<void> = Promise.resolve();
   private readonly now: () => number;
@@ -169,6 +170,11 @@ export class ClaudeAccountPool {
     return WINDOW_KINDS.some((kind) => this.ownLineOf(id, kind, now) > this.baseLineOf(id, kind, now));
   }
 
+  /** Accounts that cannot be used on this machine, whatever the list says: two machines share it, their logins differ. */
+  leaveOut(ids: ReadonlySet<string>): void {
+    this.absent = ids;
+  }
+
   /**
    * Accounts that can run, in order of preference: the CLI's own login and
    * those with a token, less any the owner paused.
@@ -176,7 +182,7 @@ export class ClaudeAccountPool {
   accounts(): PickedAccount[] {
     const now = this.now();
     return this.config.accounts
-      .filter((a) => a.id === DEFAULT_ACCOUNT_ID || this.tokens.has(a.id))
+      .filter((a) => (a.id === DEFAULT_ACCOUNT_ID || this.tokens.has(a.id)) && !this.absent.has(a.id))
       .filter((a) => !isPausedEntry(a, now))
       .map((a) => this.toPicked(a));
   }

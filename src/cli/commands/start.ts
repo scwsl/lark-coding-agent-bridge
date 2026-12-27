@@ -26,6 +26,10 @@ import { startUiServer } from '../../ui/server';
 import { readUiSidecar, removeUiSidecar, writeUiSidecar } from '../../ui/sidecar';
 import type { UiServerHandle } from '../../ui/types';
 import { Supervisor } from '../../app/supervisor';
+import { git } from '../../git/exec';
+import { loadHaConfig } from '../../ha/config';
+import { runPair } from '../../ha/run';
+import { bridgeRoot } from '../../policy/owner-guard';
 import { acquireHostLock } from '../../runtime/host-lock';
 import { preFlightChecks } from '../preflight';
 import { stopProcessEntry, type StopProcessEntryResult } from './ps';
@@ -161,6 +165,8 @@ async function runClassic(opts: StartOptions): Promise<void> {
   });
   const { cfg, configPath, appPaths } = runtime;
   configureLogger({ logsDir: appPaths.logsDir });
+  const ha = await loadHaConfig(appPaths.rootDir);
+  const haLock = ha ? await acquireHaLock(appPaths) : undefined;
   await startAgentChildLedger(appPaths.rootDir);
   await loadTelemetryAdapter({
     version: pkg.version,
@@ -172,6 +178,13 @@ async function runClassic(opts: StartOptions): Promise<void> {
   scheduleLogGc();
 
   const supervisor = new Supervisor({ configPath, rootDir: appPaths.rootDir });
+
+  if (ha) {
+    const pair = await runPair(ha, supervisor, { cfg, profileConfig: runtime.profileConfig, appPaths, version: await buildVersion() });
+    console.log(`✓ 双机：这台是${ha.role === 'primary' ? '主机' : '从机'}（${ha.machine}），值班时 profile「${appPaths.profile}」上线`);
+    await parkWithShutdown(supervisor, appPaths, undefined, haLock, () => pair.stop());
+    return;
+  }
 
   // Retry loop: on a profile/app runtime-lock conflict, offer to stop the
   // holder and try again (same UX as older single-profile `run`).
@@ -194,6 +207,28 @@ async function runClassic(opts: StartOptions): Promise<void> {
 }
 
 /**
+ * One bridge process per machine of a pair: a second one would answer for the
+ * same machine and renew the same term. After a crash the lock of the dead
+ * process takes half a minute to run out.
+ */
+async function acquireHaLock(appPaths: AppPaths): Promise<{ release(): Promise<void> }> {
+  const target = join(appPaths.userLockDir, 'ha.lock');
+  for (let attempt = 1; ; attempt++) {
+    const lock = await acquireHostLock(target);
+    if (lock) return lock;
+    if (attempt > 20) throw new Error('这台机器上已经有一个双机 bridge 在运行');
+    if (attempt === 1) console.log('等上一个进程让出双机锁……');
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+}
+
+/** Version and commit, so that `ha status` shows when the two machines run different code. */
+async function buildVersion(): Promise<string> {
+  const head = await git(bridgeRoot(), ['rev-parse', '--short', 'HEAD']).catch(() => undefined);
+  return head?.code === 0 ? `${pkg.version}+${head.stdout.trim()}` : pkg.version;
+}
+
+/**
  * Supervisor console mode: one process per machine hosting every profile, with
  * a local web console. A second `run --web-ui` / `start --web-ui` detects the
  * running control plane and prints its URL instead of launching a duplicate.
@@ -203,6 +238,8 @@ async function runSupervisorConsole(opts: StartOptions): Promise<void> {
     ...opts,
     allowBootstrap: true,
   });
+  // The console starts profiles whenever asked to; who is on duty would not come into it.
+  if (await loadHaConfig(runtime.appPaths.rootDir)) throw new Error('这台机器启用了双机（ha.json），不能用 --web-ui 启动');
   const cfg = runtime.cfg;
   const configPath = runtime.configPath;
   const appPaths = runtime.appPaths;
@@ -268,6 +305,7 @@ function parkWithShutdown(
   appPaths: AppPaths,
   uiServer: UiServerHandle | undefined,
   hostLock: { release(): Promise<void> } | undefined,
+  stop: () => Promise<void> = () => supervisor.shutdown(),
 ): Promise<void> {
   let shuttingDown = false;
   const close = async (): Promise<void> => {
@@ -275,7 +313,7 @@ function parkWithShutdown(
       await uiServer.close().catch(() => {});
       await removeUiSidecar(appPaths.hostUiFile);
     }
-    await supervisor.shutdown();
+    await stop();
     if (hostLock) await hostLock.release().catch(log.swallow('cli', 'lock-release-failed'));
     await flushTelemetry();
   };

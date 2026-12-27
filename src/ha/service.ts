@@ -36,8 +36,6 @@ export interface BridgeDutyDeps {
   profile: string;
   profileDir: string;
   role: HaRole;
-  /** What people call a machine. */
-  label: (machine: string) => string;
   freezer: Pick<Freezer, 'freeze' | 'thaw' | 'kill'>;
   health: Pick<Health, 'current'>;
   notices: Pick<Notices, 'send'>;
@@ -118,9 +116,14 @@ export class BridgeDuty implements DutyService {
         const silent = `${other}联系不上（${minutes(event.silentMs)}没有动静），已由${me}接班。`;
         if (role === 'primary') return silent;
         const { runs, waiting } = this.backlog(event.previous);
+        const copiedAt = this.deps.copy.completeAt();
+        const stale =
+          copiedAt !== undefined && this.now() - event.silentMs - copiedAt > STALE_MS
+            ? `\n注意：从机手里的数据截止到 ${moment(copiedAt)}，之后的内容要等主机恢复才看得到。`
+            : '';
         const work =
           runs + waiting > 0 ? `正在接着处理：没做完的任务 ${runs} 个、排队的消息 ${waiting} 条。` : '当时没有做到一半的任务。';
-        return `${silent}${work}\n主机恢复并稳定后会自动交还；从机做不了的事会直接说明，不会硬试。`;
+        return `${silent}${work}${stale}\n主机恢复并稳定后会自动交还；从机做不了的事会直接说明，不会硬试。`;
       }
       case 'took-back': {
         if (role === 'standby') return `主机已把值班交给从机（${reasonText(event.previous?.reason)}）。主机恢复后会自动接回。`;
@@ -161,7 +164,12 @@ export class BridgeDuty implements DutyService {
   }
 }
 
+/** The standby's copy lags behind by a second or two; more than this is worth mentioning. */
+const STALE_MS = 10 * 60_000;
+
 const minutes = (ms: number): string => `约 ${Math.max(1, Math.round(ms / 60_000))} 分钟`;
 const clock = (at: number): string => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const moment = (at: number): string =>
+  new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const reasonText = (reason: string | undefined): string =>
   !reason || reason === 'manual' ? '手动切换' : reason.replace(/^unfit: /, '').replace(/^start-failed$/, '机器人启动失败');

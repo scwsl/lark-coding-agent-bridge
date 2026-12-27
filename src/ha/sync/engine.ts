@@ -15,6 +15,8 @@ export interface SyncTree extends TreeSpec {
    * edited on either machine.
    */
   state?: number;
+  /** Files bigger than this (bytes) stay where they are. */
+  max?: number;
 }
 
 export interface SyncIntervals {
@@ -39,7 +41,8 @@ const BATCH_BYTES = 8 * 1024 * 1024;
 const GROWS = /\.(jsonl|log)$/;
 /** The other machine lost its files rather than deleted them, if this many are gone at once. */
 const MANY = 20;
-const CONFLICTS = '.lark-channel/ha-conflicts';
+/** The version that lost where both machines had changed a file, relative to home. */
+export const CONFLICTS = '.lark-channel/ha-conflicts';
 /** A file that could not be copied this many times is left alone until it changes. */
 const TRIES = 3;
 /** The order in which these are read: what has left one of them is in the next. */
@@ -92,10 +95,16 @@ interface Work {
 }
 
 export interface SyncStatus {
+  /** Up to when both machines have the same state… */
   stateAt?: number;
+  /** …and the same files, but for the old ones. */
   filesAt?: number;
+  /** Up to when this machine has what the other one has; there may be more here. */
+  fetchedAt?: number;
   /** Files not known to be the same yet. */
   outstanding: number;
+  /** Files that stay where they are because of their size. */
+  tooBig: number;
   /** Of these: not urgent. */
   old: number;
   /** Of these: given up on until they change. */
@@ -125,6 +134,7 @@ export class SyncEngine {
   private readonly conflicts = new Set<string>();
   private stateAt: number | undefined;
   private filesAt: number | undefined;
+  private fetchedAt: number | undefined;
   private markedAt = -Infinity;
   private problem: string | undefined;
   private stopped = false;
@@ -134,8 +144,8 @@ export class SyncEngine {
     this.every = { ...DEFAULT_INTERVALS, ...deps.intervals };
     this.now = deps.now ?? Date.now;
     this.stateAt = deps.markedAt;
-    const both = ({ name, state, ...spec }: SyncTree): Both => ({
-      tree: { name, ...(state === undefined ? {} : { state }), ...spec },
+    const both = ({ name, state, max, ...spec }: SyncTree): Both => ({
+      tree: { name, ...(state === undefined ? {} : { state }), ...(max === undefined ? {} : { max }), ...spec },
       // The other machine is told where to look, not what for.
       spec: state === undefined ? spec : { ...spec, small: true },
       agreed: new Agreed(join(deps.dir, `${name}.jsonl`)),
@@ -197,11 +207,14 @@ export class SyncEngine {
   }
 
   status(): SyncStatus {
-    const outstanding = this.files.reduce((sum, { todo }) => sum + todo.size, 0);
+    const count = (what: (both: Both) => number): number => this.files.reduce((sum, both) => sum + what(both), 0);
+    const tooBig = count((both) => [...both.todo].filter((path) => isTooBig(both, path)).length);
     return {
       ...(this.stateAt === undefined ? {} : { stateAt: this.stateAt }),
       ...(this.filesAt === undefined ? {} : { filesAt: this.filesAt }),
-      outstanding,
+      ...(this.fetchedAt === undefined ? {} : { fetchedAt: this.fetchedAt }),
+      outstanding: count(({ todo }) => todo.size) - tooBig,
+      tooBig,
       old: this.old.length,
       stuck: this.files.flatMap((both) => [...both.failed.keys()].filter((path) => this.isStuck(both, path)).map((path) => join(both.tree.path, path))),
       ...(this.problem ? { problem: this.problem } : {}),
@@ -233,7 +246,7 @@ export class SyncEngine {
       const rank = ({ path }: Work) => (STATE_ORDER.includes(path) ? STATE_ORDER.indexOf(path) : STATE_ORDER.length);
       copy.sort((a, b) => rank(a) - rank(b));
       const [from, to] = way === 'push' ? [here, there] : [there, here];
-      const taken = await to.take(await from.give(copy.map((work) => ({ path: pathOf(work) }))), true);
+      const taken = await transfer(from, to, copy.map((work) => ({ path: pathOf(work) })), true);
       copy.forEach((work, i) => this.settle(work, taken[i]!.entry ?? undefined));
       this.deps.log('info', 'state-copied', { way, count: copy.length, files: copy.slice(0, 12).map(({ path }) => path) });
     }
@@ -294,7 +307,9 @@ export class SyncEngine {
     ]);
     await this.save(this.files);
     if (!only) this.drainOld();
-    if (failed > 0 || readable.length < this.files.length || (only !== 'pull' && waiting > 0)) return false;
+    if (failed > 0 || readable.length < this.files.length) return false;
+    if (only !== 'push') this.fetchedAt = startedAt;
+    if (only !== 'pull' && waiting > 0) return false;
     if (!only) this.filesAt = startedAt;
     return true;
   }
@@ -389,7 +404,7 @@ export class SyncEngine {
       const adds = old && old[0] > 0 && GROWS.test(path) && !both.whole.has(path);
       return { path: pathOf(work), ...(adds ? { from: old[0] } : {}) };
     });
-    const taken = await to.take(await from.give(wanted));
+    const taken = await transfer(from, to, wanted);
     let failed = 0;
     batch.forEach((work, i) => {
       const { entry, problem } = taken[i] ?? ({ problem: 'missing' } as Partial<Taken>);
@@ -491,7 +506,7 @@ export class SyncEngine {
         if (step === 'same') {
           both.agreed.set(path, both.here.get(path));
           both.todo.delete(path);
-        } else yield { both, path, step };
+        } else if (!isTooBig(both, path)) yield { both, path, step };
       }
     }
   }
@@ -565,6 +580,8 @@ export class SyncEngine {
 }
 
 const pathOf = ({ both, path }: Work): string => join(both.tree.path, path);
+const isTooBig = ({ tree, here, there }: Both, path: string): boolean =>
+  tree.max !== undefined && Math.max(here.get(path)?.[0] ?? 0, there.get(path)?.[0] ?? 0) > tree.max;
 
 function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>): string {
   if (changes.full) {
@@ -581,6 +598,16 @@ function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>): s
     todo.add(path);
   }
   return changes.token;
+}
+
+async function transfer(from: SyncSide, to: SyncSide, wanted: Array<{ path: string; from?: number }>, together?: boolean): Promise<Taken[]> {
+  const stream = await from.give(wanted);
+  try {
+    return await to.take(stream, together);
+  } finally {
+    // Not read to the end if `to` gave up: the file it was at is still open.
+    stream.destroy();
+  }
 }
 
 async function sameContent(here: SyncSide, there: SyncSide, path: string, bytes?: number): Promise<boolean> {

@@ -24,8 +24,8 @@ export interface HaConfig {
   journal?: string;
   /** An address the agent cannot work without; a machine that cannot reach it is not fit for duty. */
   probe?: string;
-  /** What this machine cannot do: jobs it leaves to the other one, and what its agents are told. */
-  limits?: { jobs: string[]; note?: string };
+  /** What this machine cannot do: jobs it leaves to the other one, subscription accounts it has no login for, and what its agents are told. */
+  limits?: { jobs: string[]; accounts: string[]; note?: string };
   /** How the primary reaches the standby. Only on the primary. */
   peer?: PeerAddress;
 }
@@ -71,9 +71,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
     ...optional(value, 'owner'),
     ...optional(value, 'journal'),
     ...optional(value, 'probe'),
-    ...(limits
-      ? { limits: { jobs: Array.isArray(limits.jobs) ? limits.jobs.map((id) => string(id, 'limits.jobs')) : [], ...optional(limits, 'note') } }
-      : {}),
+    ...(limits ? { limits: { jobs: strings(limits.jobs, 'limits.jobs'), accounts: strings(limits.accounts, 'limits.accounts'), ...optional(limits, 'note') } } : {}),
     ...(peer ? { peer: { ssh: string(peer.ssh, 'peer.ssh'), identity: home(string(peer.identity, 'peer.identity')) } } : {}),
   };
 }
@@ -87,6 +85,12 @@ const home = (path: string): string => (path.startsWith('~/') ? join(homedir(), 
 function object(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${what} must be an object`);
   return value as Record<string, unknown>;
+}
+
+function strings(value: unknown, what: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error(`ha.json: ${what} must be a list`);
+  return value.map((item) => string(item, what));
 }
 
 function string(value: unknown, what: string): string {

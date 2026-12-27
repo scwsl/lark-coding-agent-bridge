@@ -79,10 +79,14 @@ export async function unpack(stream: Readable, take: (header: PieceHeader, body:
 export async function single(stream: Readable): Promise<{ entry: Entry | null; data: Buffer }> {
   let entry: Entry | null = null;
   const chunks: Buffer[] = [];
-  await unpack(stream, async (header, body) => {
-    entry = header.entry;
-    for await (const chunk of body) chunks.push(chunk);
-  });
+  try {
+    await unpack(stream, async (header, body) => {
+      entry = header.entry;
+      for await (const chunk of body) chunks.push(chunk);
+    });
+  } finally {
+    stream.destroy();
+  }
   return { entry, data: Buffer.concat(chunks) };
 }
 

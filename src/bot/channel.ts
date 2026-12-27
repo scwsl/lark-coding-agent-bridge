@@ -669,8 +669,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const channel = createLarkChannel(opts);
   gateOutbound(channel);
   channelRef = channel;
-  /** Set once this process stops serving: what is not done yet stays on disk for the next one. */
-  let leaving = false;
+  /** How this process stops serving, once it does: what is not done yet stays on disk for the next one. */
+  let leaving: StopMode | undefined;
   /** Scopes whose batch left the queue and is not finished. */
   const inHand = new Set<string>();
   // 撤回消息: recently recalled ids, for messages caught between queue and run.
@@ -1184,7 +1184,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       waiting: pending.totalDepth(),
     }),
     disconnect: async (mode = 'reconnect') => {
-      leaving = mode !== 'reconnect';
+      leaving = mode === 'reconnect' ? undefined : mode;
       if (mode !== 'lost' && channel.getConnectionStatus?.()?.state === 'connected') intake.closing();
       activeRuns.pauseNewRuns('bridge-disconnect');
       if (mode === 'lost') {
@@ -2033,8 +2033,8 @@ interface RunBatchDeps {
   ticketDesk?: QueueTicketDesk;
   /** The run is on record (run-registry.ts): the batch need not be kept any longer. */
   onRecorded?: () => void;
-  /** This process stops serving; what it did not get to is left on disk. */
-  leaving?: () => boolean;
+  /** How this process stops serving, once it does; what it did not get to is left on disk. */
+  leaving?: () => StopMode | undefined;
   /** For the rating call's scratch directory and account. */
   profileDir?: string;
 }
@@ -3669,7 +3669,11 @@ async function runTakenBatch(
       } else if (run.runTerminal === 'done') {
         // A run that got through means the quota is back and someone is
         // steering this chat again; resuming on top of that would repeat work.
-        void autoResumer.cancel(scope, 'run-completed');
+        // Not so a message that was already waiting when the work was cut off.
+        const waiting = autoResumer.get(scope);
+        if (waiting?.kind !== 'interrupted' || lastMsg.createTime > waiting.createdAt) {
+          void autoResumer.cancel(scope, 'run-completed');
+        }
       }
       // Killed from outside (or cut by a shutdown) halfway through a task that
       // keeps a ledger: pick it up again from the ledger, the owner's only.
@@ -3681,7 +3685,7 @@ async function runTakenBatch(
           log.warn('auto-resume', 'interrupt-gave-up', { scope, attempts: resumeAttempt - 1 });
         } else {
           const resumeAt = Date.now() + INTERRUPT_RESUME_DELAY_MS;
-          const reason = killed ? 'killed' : 'shutdown';
+          const reason = killed ? 'killed' : deps.leaving?.() === 'handover' ? 'moved' : 'shutdown';
           void autoResumer.schedule({
             scope,
             chatId,
