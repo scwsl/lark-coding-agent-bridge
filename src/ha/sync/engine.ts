@@ -38,6 +38,8 @@ export interface SyncIntervals {
 
 const DEFAULT_INTERVALS: SyncIntervals = { stateMs: 1_000, filesMs: 5_000, retryMs: 10_000, markMs: 15_000, changeOverMs: 20_000 };
 
+/** A copy somebody waits for ({@link SyncEngine.hurry}) that takes longer is worth a line. */
+const SLOW_MS = 3_000;
 /** Older than this, or bigger than {@link BIG}: sent when there is nothing better to do. */
 const RECENT_MS = 2 * 24 * 3_600_000;
 const BIG = 32 * 1024 * 1024;
@@ -246,9 +248,11 @@ export class SyncEngine {
     const asked = (path: string): boolean => paths.includes(path) || isBelow(path, paths);
     const trees = this.files.filter(({ tree: { path } }) => asked(path) || paths.some((wanted) => isBelow(wanted, [path])));
     const steps: readonly Step[] = [...STEPS[way], 'merge'];
-    const until = this.now() + withinMs;
-    for (;;) {
-      await this.fileLooks.run(() => this.look(trees, there, true));
+    const from = this.now();
+    for (let looks = 1; ; looks++) {
+      // All of it once; after that, what changes is noticed as it happens.
+      const full = looks === 1;
+      await this.fileLooks.run(() => this.look(trees, there, full));
       const copies = [...this.work(trees, 'both')].filter(
         (work) => steps.includes(work.step) && (paths.includes(pathOf(work)) || (asked(pathOf(work)) && !this.isAged(work))),
       );
@@ -256,9 +260,12 @@ export class SyncEngine {
       let left = copies.length - copies.filter(free).length;
       for (const batch of batches(copies.filter(free))) left += await this.carryOut(batch, there);
       await this.save(trees);
-      if (left === 0) return;
+      if (left === 0) {
+        if (this.now() - from > SLOW_MS) this.deps.log('info', 'hurried-slowly', { way, ms: this.now() - from, looks, last: copies.map(pathOf).slice(0, 5) });
+        return;
+      }
       // Written to, or on its way with the rest, just now.
-      if (this.stopped || this.now() + 500 > until) throw new Error(`${left} of ${copies.length} files not copied (${way})`);
+      if (this.stopped || this.now() + 500 > from + withinMs) throw new Error(`${left} of ${copies.length} files not copied (${way})`);
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
