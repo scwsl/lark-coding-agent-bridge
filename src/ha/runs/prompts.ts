@@ -44,12 +44,43 @@ export function backNote(reason: BackReason): string {
   return reason.kind === 'lost' ? '从机失联，改由主机接着做' : `从机中断了这个任务（${reason.why}），改由主机接着做`;
 }
 
+/** Something the agent did over there, as far as this machine has heard. */
+export interface Step {
+  tool: string;
+  input: unknown;
+  /** Missing: it was under way when the contact broke off. */
+  result?: { output: string; isError: boolean };
+}
+
+const STEP_CHARS = 300;
+
+/** The conversation is copied every few seconds, what happens is told at once: the last steps may be missing from it. */
+function stepsDone(steps: readonly Step[]): string[] {
+  if (steps.length === 0) return [];
+  const line = ({ tool, input, result }: Step): string => {
+    const { command } = (input ?? {}) as { command?: unknown };
+    const what = `${tool}：${brief(typeof command === 'string' ? command : JSON.stringify(input))}`;
+    return `- ${what}\n  ${result ? `${result.isError ? '失败' : '已做完'}：${brief(result.output) || '（没有输出）'}` : '**做到一半断开，没收到结果，可能已经生效**'}`;
+  };
+  return ['', '从机最后做的几步（主机当时实时收到的，上面的对话里不一定有）：', ...steps.map(line)];
+}
+
+function brief(text: string | undefined): string {
+  const flat = (text ?? '').replace(/\s+/g, ' ').trim();
+  return flat.length > STEP_CHARS ? `${flat.slice(0, STEP_CHARS)}…` : flat;
+}
+
 /** A turn that was not finished over there, to be finished here. */
-export function backPrompt(original: string, reason: BackReason, more: { supplements: readonly string[]; subagents: boolean }): string {
+export function backPrompt(
+  original: string,
+  reason: BackReason,
+  more: { supplements: readonly string[]; subagents: boolean; steps: readonly Step[] },
+): string {
   return [
     `[bridge] 这条消息刚才派给另一台机器（从机）处理，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '没做完就中断了'}。现在由主机接着做，已经做完的部分在上面的对话里${reason.kind === 'asked' ? '' : '（最后一小段可能没有传回来）'}。${HOME_NOTE}`,
     CHECK_FIRST,
     ...(more.subagents ? [SUBAGENTS] : []),
+    ...stepsDone(more.steps),
     ...(more.supplements.length > 0 ? ['', '处理期间用户补充过（可能还没有看到）：', ...more.supplements] : []),
     '',
     '用户的原消息如下：',
@@ -59,11 +90,13 @@ export function backPrompt(original: string, reason: BackReason, more: { supplem
 }
 
 /** The user's turn was over; what went on in the background over there was not. */
-export function backgroundBackPrompt(reason: BackReason): string {
+export function backgroundBackPrompt(reason: BackReason, steps: readonly Step[]): string {
   return [
     `[bridge] 这个会话在另一台机器（从机）上还有后台任务没跑完，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '那边中断了'}，现在由主机接着做。${HOME_NOTE}`,
     CHECK_FIRST,
     SUBAGENTS,
+    ...stepsDone(steps),
+    '',
     '做完后把结果告诉用户；已经没有要做的事，就用一句话说明。',
   ].join('\n');
 }

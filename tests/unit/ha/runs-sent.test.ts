@@ -188,6 +188,30 @@ describe('派到从机的任务', () => {
     expect(events.at(-1)).toEqual(done);
   });
 
+  it('says what had been done over there, which the conversation here may not know yet', async () => {
+    const { cut, there, here, spawn, ready } = setup();
+    await ready();
+    const { run, events } = spawn();
+    await eventually('started', () => there.length === 1);
+    const step = (id: string, input: object, output?: string): AgentEvent[] => [
+      { type: 'tool_use', id, name: 'Bash', input },
+      ...(output === undefined ? [] : [{ type: 'tool_result' as const, id, output, isError: false }]),
+    ];
+    there[0]!.say(system, ...step('t0', { command: 'earlier' }, 'x'), { type: 'background', count: 1 }, done);
+    await eventually('answered', () => events.length === 5);
+    expect(run.send!('下一条')).toBe(true);
+    await eventually('told', () => there[0]!.heard.length === 1);
+    there[0]!.say(...step('t1', { command: 'git push' }, 'pushed\nok'), ...step('t2', { command: 'send it' }));
+    await eventually('heard', () => events.length === 8);
+    cut();
+    await eventually('back here', () => here.length === 1);
+    const { prompt } = here[0]!.opts;
+    expect(prompt).toContain('- Bash：git push\n  已做完：pushed ok\n- Bash：send it\n  **做到一半断开');
+    // The first turn was over, and all of it is here.
+    expect(prompt).not.toContain('earlier');
+    expect(prompt.endsWith('下一条')).toBe(true);
+  });
+
   it('goes on here right away when the bridge over there has restarted', async () => {
     const { machine, boot, there, here, pulls, spawn, ready } = setup();
     await ready();

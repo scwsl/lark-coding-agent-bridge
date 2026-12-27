@@ -6,7 +6,7 @@ import { log } from '../../core/logger';
 import type { RunContext } from '../../core/run-context';
 import { elapsedAtLeast, elapsedAtMost, systemClock, type HaClock, type Moment } from '../clock';
 import { AnsweredError } from '../peer-link';
-import { backgroundBackPrompt, backNote, backPrompt, homePrompt, TO_PRIMARY_MARKER, type BackReason } from './prompts';
+import { backgroundBackPrompt, backNote, backPrompt, homePrompt, TO_PRIMARY_MARKER, type BackReason, type Step } from './prompts';
 import { refused } from './knowledge';
 import {
   FRESH_MS,
@@ -51,6 +51,9 @@ export interface SentTimes {
   /** How long a run may take to end once its grace period is over. */
   stopMs: number;
 }
+
+/** Told to whoever goes on with an unfinished turn; the copy of the conversation is seconds behind, not minutes. */
+const STEPS = 20;
 
 const TIMES: SentTimes = { keepMs: KEEP_MS, freshMs: FRESH_MS, lostMs: LOST_MS, retryMs: 1_000, stopMs: 5_000 };
 
@@ -245,6 +248,8 @@ export class SentRun implements AgentRun {
   private midOwn = false;
   private background = 0;
   private readonly inFlight = new Set<string>();
+  /** The last things done since what there is of the conversation here was complete. */
+  private readonly steps = new Map<string, Step>();
   private wantsBack: string | undefined;
   /** Waiting for the process that wants to be relieved to end. */
   private handingBack = false;
@@ -472,11 +477,14 @@ export class SentRun implements AgentRun {
         break;
       case 'tool_use':
         this.inFlight.add(evt.id);
+        this.steps.set(evt.id, { tool: evt.name, input: evt.input });
+        if (this.steps.size > STEPS) this.steps.delete(this.steps.keys().next().value!);
         // Not the last word after all.
         this.wantsBack = undefined;
         break;
       case 'tool_result':
         this.inFlight.delete(evt.id);
+        if (this.steps.has(evt.id)) this.steps.get(evt.id)!.result = { output: evt.output, isError: evt.isError };
         break;
       case 'supplement': {
         const { preview } = evt;
@@ -525,6 +533,7 @@ export class SentRun implements AgentRun {
     await this.pull();
     this.unread = [];
     this.inFlight.clear();
+    this.steps.clear();
     this.own = true;
     this.midOwn = false;
     this.out.push(evt);
@@ -563,18 +572,20 @@ export class SentRun implements AgentRun {
     const sessionId = this.sessionId && this.opts.cwd && this.deps.resumable(this.sessionId, this.opts.cwd) ? this.sessionId : undefined;
     const { sessionId: _old, ...fresh } = opts;
     const base = { ...fresh, ...(sessionId ? { sessionId } : {}) };
+    // Fetched after it had ended, the conversation says it all.
+    const steps = ending.kind === 'asked' ? [] : [...this.steps.values()];
     for (const id of this.inFlight) this.out.push({ type: 'tool_result', id, output: '（和从机断开，没有拿到结果）', isError: true });
     if (this.own) {
       // The user's turn is over: this one is told in a message of its own, and the process
       // counts as busy until the work it takes up reports back.
       this.out.push({ type: 'background', count: Math.max(1, this.background) });
       this.out.push({ type: 'done', ...(this.sessionId ? { sessionId: this.sessionId } : {}), terminationReason: 'normal' });
-      return this.goOn({ ...base, prompt: sessionId ? backgroundBackPrompt(ending) : backPrompt(this.prompt, ending, { supplements: [], subagents: true }) }, true);
+      return this.goOn({ ...base, prompt: sessionId ? backgroundBackPrompt(ending, steps) : backPrompt(this.prompt, ending, { supplements: [], subagents: true, steps }) }, true);
     }
     if (this.background > 0) this.out.push({ type: 'background', count: 0 });
     const next = this.unread.filter((input) => input.preview === undefined).at(-1);
     const supplements = this.unread.filter((input) => input.preview !== undefined).map((input) => input.prompt);
-    return this.goOn({ ...base, prompt: backPrompt(next?.prompt ?? this.prompt, ending, { supplements, subagents: this.background > 0 }) }, false);
+    return this.goOn({ ...base, prompt: backPrompt(next?.prompt ?? this.prompt, ending, { supplements, subagents: this.background > 0, steps }) }, false);
   }
 
   private comeHome(): void {
