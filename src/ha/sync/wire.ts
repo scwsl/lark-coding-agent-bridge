@@ -12,6 +12,8 @@ export interface PieceHeader {
   from?: number;
   /** …for a file that has the same last bytes before them ({@link SyncSide.take}). */
   tail?: string;
+  /** Only to be put in the place of this; `null`: of nothing. */
+  over?: Entry | null;
 }
 
 export interface Piece extends PieceHeader {

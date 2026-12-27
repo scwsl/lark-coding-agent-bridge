@@ -21,7 +21,7 @@ import { FileSync } from './sync/setup';
 import { DutyTasks, LaunchdTasks, runningLaunchdTasks, taskStartsDir } from './tasks';
 
 /** Behind by more than this, the primary first catches up and only then asks for duty back. */
-const BEHIND_MS = 10 * 60_000;
+const BEHIND_MS = 90_000;
 
 /** The Supervisor, as far as the pair is concerned. */
 export interface PairHost {

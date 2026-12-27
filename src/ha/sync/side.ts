@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, renameSync, rmSync } from 'node:fs';
-import { chmod, mkdir, open, readdir, rename, rm, stat, symlink, utimes, type FileHandle } from 'node:fs/promises';
+import { closeSync, createReadStream, fstatSync, ftruncateSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmod, mkdir, open, readdir, rm, stat, symlink, utimes, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, normalize } from 'node:path';
 import type { Readable } from 'node:stream';
-import { entryOf, isLink, lstatOrGone, Tree, type Changes, type Entry, type TreeSpec } from './tree';
-import { pack, unpack, type Piece } from './wire';
+import { entryNow, entryOf, fileEntry, isLink, lstatOrGone, sameEntry, Tree, type Changes, type Entry, type TreeSpec } from './tree';
+import { pack, unpack, type Piece, type PieceHeader } from './wire';
 
 /** How much of what is already there is compared before adding to a file. */
 const TAIL = 4096;
@@ -30,8 +30,19 @@ export interface Look {
 export interface Taken {
   path: string;
   entry: Entry | null;
-  /** `changed`: it is not what the sender thought. `in-use`: not to be changed from outside. */
+  /**
+   * `changed`: it is not what the sender thought. `differs`: nor is it the
+   * beginning of what was sent. `in-use`: not to be changed from outside.
+   */
   problem?: string;
+}
+
+export interface Wanted {
+  path: string;
+  /** Where the other side has the same beginning: only what follows these bytes. */
+  from?: number;
+  /** What the other side has there now: it takes the file only in the place of this ({@link PieceHeader.over}). */
+  over?: Entry | null;
 }
 
 /**
@@ -41,21 +52,21 @@ export interface Taken {
  */
 export interface SyncSide {
   look(questions: TreeQuestion[]): Promise<Look>;
-  /** The named files as they are now, in this order; from a byte on where the other side has the beginning. */
-  give(wanted: Array<{ path: string; from?: number }>): Promise<Readable>;
+  /** The named files as they are now, in this order. */
+  give(wanted: Wanted[]): Promise<Readable>;
   /** Stores what the other side gave. `together`: all at the same moment, files that are gone there removed here. */
   take(stream: Readable, together?: boolean): Promise<Taken[]>;
   /** Fingerprint of the first `bytes`, or of everything. */
   hash(path: string, bytes?: number): Promise<string>;
   /** Same content already: only make time and permissions agree. */
   touch(path: string, entry: Entry): Promise<void>;
-  /** Into the trash. */
-  discard(paths: string[]): Promise<void>;
+  /** Into the trash, unless one is not what was `seen` any more. */
+  discard(paths: string[], seen?: ReadonlyArray<Entry | null>): Promise<void>;
 }
 
 export class RefusedError extends Error {
   constructor(
-    readonly problem: 'changed' | 'in-use',
+    readonly problem: 'changed' | 'differs' | 'in-use',
     path: string,
   ) {
     super(`${problem}: ${path}`);
@@ -90,9 +101,9 @@ export class LocalSide implements SyncSide {
     return { open: this.mayWrite(), trees };
   }
 
-  async give(wanted: Array<{ path: string; from?: number }>): Promise<Readable> {
+  async give(wanted: Wanted[]): Promise<Readable> {
     const pieces = async function* (this: LocalSide): AsyncGenerator<Piece> {
-      for (const { path, from } of wanted) yield* this.piece(path, from);
+      for (const { over, ...one } of wanted) for await (const piece of this.piece(one)) yield { ...piece, ...(over === undefined ? {} : { over }) };
     };
     return pack(pieces.call(this));
   }
@@ -100,9 +111,9 @@ export class LocalSide implements SyncSide {
   async take(stream: Readable, together = false): Promise<Taken[]> {
     const taken: Taken[] = [];
     /** Written, not in place yet. */
-    const ready: Array<{ path: string; tmp?: string }> = [];
+    const ready: Array<{ path: string; tmp?: string; over?: Entry | null }> = [];
     try {
-      await unpack(stream, async ({ path, entry, problem, from, tail }, body) => {
+      await unpack(stream, async ({ path, entry, problem, from, tail, over }, body) => {
         const result: Taken = { path, entry };
         taken.push(result);
         try {
@@ -112,13 +123,13 @@ export class LocalSide implements SyncSide {
             if (!together) throw new RefusedError('changed', path);
             ready.push({ path });
           } else if (from !== undefined) {
-            await this.append(path, entry, from, tail, body);
+            await this.append({ path, entry, from, tail, over }, body);
             this.note(path, entry);
           } else {
             const tmp = await this.store(path, entry, body);
-            if (together) ready.push({ path, tmp });
+            if (together) ready.push({ path, tmp, over });
             else {
-              this.place(tmp, path);
+              this.place(tmp, path, over, entry);
               this.note(path, entry);
             }
           }
@@ -128,7 +139,7 @@ export class LocalSide implements SyncSide {
         }
       });
       // Synchronous: nothing on this machine sees half of it.
-      for (const { path } of ready) this.check(path);
+      for (const { path, over } of ready) this.check(path, over);
       for (const { path, tmp } of ready.splice(0)) {
         if (tmp) renameSync(tmp, this.abs(path));
         else rmSync(this.abs(path), { force: true });
@@ -157,8 +168,8 @@ export class LocalSide implements SyncSide {
     this.note(path, entry);
   }
 
-  async discard(paths: string[]): Promise<void> {
-    for (const path of paths) {
+  async discard(paths: string[], seen?: ReadonlyArray<Entry | null>): Promise<void> {
+    for (const [i, path] of paths.entries()) {
       this.check(path);
       const abs = this.abs(path);
       // Names differing only in case are one file to the disk: `Notes.md` renamed to `notes.md` must not cost it.
@@ -166,8 +177,8 @@ export class LocalSide implements SyncSide {
       if (!names?.some((name) => name.normalize('NFC') === basename(abs))) continue;
       const to = this.abs(join(TRASH, datedName(path)));
       await mkdir(dirname(to), { recursive: true });
-      this.check(path);
-      await rename(abs, to).catch(goneIsUndefined);
+      this.check(path, seen?.[i]);
+      renameSync(abs, to);
       this.note(path, null);
     }
   }
@@ -178,7 +189,7 @@ export class LocalSide implements SyncSide {
     }
   }
 
-  private async *piece(path: string, from: number | undefined): AsyncGenerator<Piece> {
+  private async *piece({ path, from }: Wanted): AsyncGenerator<Piece> {
     const abs = this.abs(path);
     let file: FileHandle | undefined;
     try {
@@ -196,7 +207,7 @@ export class LocalSide implements SyncSide {
       yield {
         path,
         entry,
-        ...(adding ? { from, tail: await tailOf(file, from) } : {}),
+        ...(adding ? { from, tail: tailNow(file.fd, from) } : {}),
         body: portions(file, adding ? from : 0, entry[0]),
       };
     } finally {
@@ -229,10 +240,11 @@ export class LocalSide implements SyncSide {
     }
   }
 
-  private place(tmp: string, path: string): void {
+  private place(tmp: string, path: string, over: Entry | null | undefined, entry: Entry): void {
     try {
-      // No waiting between the check and the change.
-      this.check(path);
+      // No waiting between the check and the change. It may be there already: an answer that got lost.
+      if (over !== undefined && sameEntry(entryNow(this.abs(path)), entry)) return rmSync(tmp, { force: true });
+      this.check(path, over);
       renameSync(tmp, this.abs(path));
     } catch (err) {
       rmSync(tmp, { force: true });
@@ -240,21 +252,31 @@ export class LocalSide implements SyncSide {
     }
   }
 
-  private async append(path: string, entry: Entry, from: number, tail: string | undefined, body: AsyncIterable<Buffer>): Promise<void> {
+  /** Leaves the first `from` bytes and puts the rest in the place of whatever followed them. */
+  private async append({ path, entry, from, tail, over }: PieceHeader & { entry: Entry; from: number }, body: AsyncIterable<Buffer>): Promise<void> {
     // In one go once it is all here, so that a cut connection leaves the file as it was.
     const chunks: Buffer[] = [];
     for await (const chunk of body) chunks.push(Buffer.from(chunk));
     const data = Buffer.concat(chunks);
-    const file = await open(this.abs(path), 'r+').catch(goneIsUndefined);
-    if (!file) throw new RefusedError('changed', path);
+    if (from + data.length !== entry[0]) throw new RefusedError('changed', path);
+    let file: number;
     try {
-      if (from + data.length !== entry[0] || (await file.stat()).size !== from || (await tailOf(file, from)) !== tail) {
-        throw new RefusedError('changed', path);
-      }
+      file = openSync(this.abs(path), 'r+');
+    } catch (err) {
+      goneIsUndefined(err as NodeJS.ErrnoException);
+      throw new RefusedError('changed', path);
+    }
+    try {
+      // Someone may be writing to it: no waiting from here on.
+      const found = fstatSync(file);
+      if (sameEntry(fileEntry(found), entry)) return;
+      if (over ? !sameEntry(fileEntry(found), over) : found.size !== from) throw new RefusedError('changed', path);
+      if (tailNow(file, from) !== tail) throw new RefusedError('differs', path);
       this.check(path);
-      await file.write(data, 0, data.length, from);
+      for (let done = 0; done < data.length; ) done += writeSync(file, data, done, data.length - done, from + done);
+      if (found.size > entry[0]) ftruncateSync(file, entry[0]);
     } finally {
-      await file.close();
+      closeSync(file);
     }
     await dress(this.abs(path), entry);
   }
@@ -265,8 +287,10 @@ export class LocalSide implements SyncSide {
     return join(this.home, clean);
   }
 
-  private check(path: string): void {
+  /** `over`: what has to be there. */
+  private check(path: string, over?: Entry | null): void {
     if (!this.mayWrite(path)) throw new RefusedError('in-use', path);
+    if (over !== undefined && !sameEntry(entryNow(this.abs(path)), over ?? undefined)) throw new RefusedError('changed', path);
   }
 }
 
@@ -288,9 +312,9 @@ async function* portions(file: FileHandle, from: number, to: number): AsyncGener
 }
 
 /** Fingerprint of the bytes right before `end`. */
-async function tailOf(file: FileHandle, end: number): Promise<string> {
-  const length = Math.min(TAIL, end);
-  const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, end - length);
+function tailNow(file: number, end: number): string {
+  const buffer = Buffer.alloc(Math.min(TAIL, end));
+  const bytesRead = readSync(file, buffer, 0, buffer.length, end - buffer.length);
   return createHash('sha1').update(buffer.subarray(0, bytesRead)).digest('hex');
 }
 

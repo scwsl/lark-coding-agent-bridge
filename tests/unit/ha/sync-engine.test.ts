@@ -256,6 +256,103 @@ describe('files that either machine may change', () => {
     expect(engine.takeConflicts()).toEqual([]);
   });
 
+  describe('a conversation that went on separately on both', () => {
+    /** Counts what goes over the line, either way. */
+    const metered = (real: SyncSide) => {
+      const count = { bytes: 0 };
+      const through = (stream: Readable) =>
+        stream.pipe(
+          new Transform({
+            transform(chunk: Buffer, _enc, done) {
+              count.bytes += chunk.length;
+              done(null, chunk);
+            },
+          }),
+        );
+      const side: SyncSide = { ...real, give: async (wanted) => through(await real.give(wanted)), take: (stream, together) => real.take(through(stream), together) };
+      return { side, count };
+    };
+
+    it('costs no more than what is different, whichever wins', async () => {
+      const { make, socket } = await setup();
+      const { side, count } = metered(remoteSide(socket));
+      const engine = make({ there: side, trees: TREES.slice(1) });
+      const common = `${'x'.repeat(99)}\n`.repeat(10_000);
+      put('A', 'notes/s.jsonl', common);
+      put('A', 'notes/t.jsonl', common);
+      await engine.round();
+      add('A', 'notes/s.jsonl', 'only on A\nand cut o');
+      add('B', 'notes/s.jsonl', 'went on there\n');
+      add('B', 'notes/t.jsonl', 'only on B\nand more\n');
+      add('A', 'notes/t.jsonl', 'went on here\n');
+      count.bytes = 0;
+      expect(await engine.round()).toBe(true);
+      expect([get('A', 'notes/s.jsonl'), get('B', 'notes/s.jsonl')]).toEqual([`${common}went on there\n`, `${common}went on there\n`]);
+      expect([get('A', 'notes/t.jsonl'), get('B', 'notes/t.jsonl')]).toEqual([`${common}went on here\n`, `${common}went on here\n`]);
+      expect(count.bytes).toBeLessThan(4_000);
+      expect(kept('A', 'conflicts').sort()).toEqual(['notes/s.jsonl', 'notes/t.jsonl']);
+      const aside = readdirSync(abs('A', '.lark-channel/ha-conflicts'), { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+      expect(aside.map((f) => readFileSync(join(f.parentPath, f.name), 'utf8')).sort()).toEqual(['only on A\nand cut o', 'only on B\nand more\n']);
+    });
+
+    it('goes by who was on duty, not by the clock: woken up, this machine still wrote a line', async () => {
+      const { engine, duty } = await setup();
+      put('A', 'state/runs.json', '{}');
+      put('A', 'notes/s.jsonl', 'common\n');
+      await engine.round();
+      Object.assign(duty, { here: false, there: true });
+      add('B', 'notes/s.jsonl', 'all of the work\n');
+      add('A', 'notes/s.jsonl', 'interrupted\n');
+      await engine.round();
+      expect([get('A', 'notes/s.jsonl'), get('B', 'notes/s.jsonl')]).toEqual(['common\nall of the work\n', 'common\nall of the work\n']);
+    });
+
+    it('is not put together from the wrong parts when it was rewritten on one of them', async () => {
+      const { engine } = await setup();
+      put('A', 'notes/s.jsonl', 'a'.repeat(9_000));
+      await engine.round();
+      add('A', 'notes/s.jsonl', 'more');
+      put('B', 'notes/s.jsonl', 'b'.repeat(9_500));
+      for (let i = 0; i < 3; i++) await engine.round();
+      expect([get('A', 'notes/s.jsonl'), get('B', 'notes/s.jsonl')]).toEqual(['b'.repeat(9_500), 'b'.repeat(9_500)]);
+      expect(kept('A', 'conflicts')).toEqual(['notes/s.jsonl']);
+    });
+  });
+
+  it('never replaces or removes what was written after it had looked', async () => {
+    const { make, socket } = await setup();
+    const real = remoteSide(socket);
+    /** What happens right before a side changes something. */
+    let before = { A: () => {}, B: () => {} };
+    const local = new LocalSide(join(root, 'A'));
+    closing.push(() => local.close());
+    const nosy = (side: SyncSide, name: 'A' | 'B'): SyncSide => ({
+      look: (questions) => side.look(questions),
+      give: (wanted) => side.give(wanted),
+      hash: (path, bytes) => side.hash(path, bytes),
+      touch: (path, entry) => side.touch(path, entry),
+      take: async (stream, together) => (before[name](), side.take(stream, together)),
+      discard: async (paths, seen) => (before[name](), side.discard(paths, seen)),
+    });
+    const engine = make({ here: nosy(local, 'A'), there: nosy(real, 'B'), trees: TREES.slice(1) });
+    for (const path of ['whole.md', 'talk.jsonl', 'gone.md']) put('A', `notes/${path}`, 'v1\n');
+    await engine.round();
+    for (const [mine, other] of [['A', 'B'], ['B', 'A']] as const) {
+      put(other, 'notes/whole.md', `from ${other}\n`);
+      add(other, 'notes/talk.jsonl', `from ${other}\n`);
+      drop(other, 'notes/gone.md');
+      const none = () => {};
+      before = { A: none, B: none, [mine]: () => {
+        before = { A: none, B: none };
+        for (const path of ['whole.md', 'talk.jsonl', 'gone.md']) add(mine, `notes/${path}`, `written on ${mine}\n`);
+      } };
+      await engine.round();
+      for (const path of ['whole.md', 'talk.jsonl', 'gone.md']) expect(get(mine, `notes/${path}`), `${path} on ${mine}`).toContain(`written on ${mine}`);
+      for (let i = 0; i < 3; i++) await engine.round();
+      for (const path of ['whole.md', 'talk.jsonl', 'gone.md']) expect(get('A', `notes/${path}`)).toBe(get('B', `notes/${path}`));
+    }
+  });
+
   it('gives the files back to a machine that lost them all, instead of deleting them here too', async () => {
     const { engine, logged } = await setup();
     for (let i = 0; i < 5; i++) put('A', `notes/${i}`, `${i}`);
@@ -649,6 +746,37 @@ describe("the bridge's state", () => {
     expect(get('A', 'state/runs.json')).toBe('{"r":1}');
     expect(has('A', 'notes/huge')).toBe(false);
     expect(logged).toContain('files-left-behind');
+  });
+
+  it('takes the small ones first when changing over, and stops comparing a big one for it', async () => {
+    const { make, duty, socket } = await setup();
+    const real = remoteSide(socket);
+    const started: string[] = [];
+    const slow: SyncSide = {
+      ...real,
+      give: async (wanted) => {
+        started.push(...wanted.map(({ path }) => path));
+        return wanted.some(({ path }) => path.includes('huge')) ? new PassThrough() : real.give(wanted);
+      },
+    };
+    const engine = make({
+      there: slow,
+      trees: [{ name: 'state', path: 'state', state: 0 }, { name: 'notes', path: 'notes', vital: true }, { name: 'talks', path: 'talks' }],
+      intervals: { markMs: 0, changeOverMs: 1_500 },
+    });
+    put('A', 'state/runs.json', '{}');
+    put('A', 'talks/small.md', '1');
+    await engine.round();
+    Object.assign(duty, { here: false, there: true });
+    // Never the same: what loses is read first, to be set aside.
+    put('B', 'notes/huge.bin', 'x'.repeat(5 * 1024 * 1024));
+    put('A', 'notes/huge.bin', 'b');
+    const pass = engine.round().catch((err: unknown) => String(err));
+    await expect.poll(() => started).toContain('notes/huge.bin');
+    put('B', 'talks/small.md', '22');
+    await engine.fetch();
+    expect(await pass).toMatch(/interrupted/);
+    expect(get('A', 'talks/small.md')).toBe('22');
   });
 
   it('is never taken from a machine that has not had a copy yet', async () => {

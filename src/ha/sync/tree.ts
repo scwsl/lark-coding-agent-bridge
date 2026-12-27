@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { watch, type FSWatcher, type Stats } from 'node:fs';
+import { lstatSync, readlinkSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readdir, readlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { log } from '../../core/logger';
@@ -256,7 +256,17 @@ export async function lstatOrGone(path: string): Promise<Stats | undefined> {
 }
 
 export async function entryOf(path: string, stat: Stats): Promise<Entry | undefined> {
-  if (stat.isSymbolicLink()) return [-1, 0, await readlink(path)];
+  return stat.isSymbolicLink() ? [-1, 0, await readlink(path)] : fileEntry(stat);
+}
+
+/** What is there at this very moment, for a last look before changing it. */
+export function entryNow(path: string): Entry | undefined {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  return stat.isSymbolicLink() ? [-1, 0, readlinkSync(path)] : fileEntry(stat);
+}
+
+export function fileEntry(stat: Stats): Entry | undefined {
   // Rounded, not cut off: a time set to a whole millisecond may read back a hair below it.
   return stat.isFile() ? [stat.size, Math.round(stat.mtimeMs), stat.mode & 0o777] : undefined;
 }

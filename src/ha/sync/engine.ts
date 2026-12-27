@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { AnsweredError } from '../peer-link';
 import { Agreed } from './agreed';
 import { decide, mergeLines, mergeState, type Step, type Way } from './decide';
-import { datedName, RefusedError, TRASH, type SyncSide, type Taken } from './side';
+import { datedName, RefusedError, TRASH, type SyncSide, type Taken, type Wanted } from './side';
 import { isBelow, isLink, sameEntry, type Changes, type Entry, type TreeSpec } from './tree';
 import { pack, single } from './wire';
 
@@ -50,6 +50,7 @@ const MANY = 20;
 export const CONFLICTS = '.lark-channel/ha-conflicts';
 /** A file that could not be copied this many times is left alone until it changes. */
 const TRIES = 3;
+const STEPS: Record<'push' | 'pull', readonly Step[]> = { push: ['push', 'drop-there'], pull: ['pull', 'drop-here'] };
 /** The order in which these are read: what has left one of them is in the next. */
 const STATE_ORDER = ['intake.json', 'pending.json', 'runs.json'];
 
@@ -99,6 +100,8 @@ interface Work {
   /** Relative to the tree. */
   path: string;
   step: Step;
+  /** The first bytes are known to be the same on both. */
+  from?: number;
 }
 
 export interface SyncStatus {
@@ -239,14 +242,12 @@ export class SyncEngine {
     const { there } = this.deps;
     const asked = (path: string): boolean => paths.includes(path) || isBelow(path, paths);
     const trees = this.files.filter(({ tree: { path } }) => asked(path) || paths.some((wanted) => isBelow(wanted, [path])));
-    const steps: readonly Step[] = way === 'push' ? ['push', 'drop-there'] : ['pull', 'drop-here'];
+    const steps: readonly Step[] = [...STEPS[way], 'merge'];
     const until = this.now() + withinMs;
     for (;;) {
       await this.fileLooks.run(() => this.look(trees, there, true));
-      const wanted = () => [...this.work(trees, 'both')].filter((work) => asked(pathOf(work)));
+      const copies = [...this.work(trees, 'both')].filter((work) => steps.includes(work.step) && asked(pathOf(work)));
       const free = (work: Work): boolean => !this.busy.has(pathOf(work));
-      for (const work of wanted()) if (work.step === 'merge' && free(work)) await this.carryOut([work], there);
-      const copies = wanted().filter(({ step }) => steps.includes(step));
       let left = copies.length - copies.filter(free).length;
       for (const batch of batches(copies.filter(free))) left += await this.carryOut(batch, there);
       await this.save(trees);
@@ -335,7 +336,7 @@ export class SyncEngine {
     this.deps.log('info', 'state-merged', { path, added: merged !== undefined });
     await this.put(join(TRASH, datedName(path)), ours.data, ours.entry);
     // With what only we knew it is newer than theirs, and goes there once this machine is on duty.
-    const [taken] = await this.put(path, merged === undefined ? theirs.data : Buffer.from(merged), theirs.entry, merged === undefined ? undefined : this.now());
+    const [taken] = await this.put(path, merged === undefined ? theirs.data : Buffer.from(merged), theirs.entry, merged === undefined ? {} : { at: this.now() });
     work.both.here.set(work.path, taken!.entry!);
     work.both.agreed.set(work.path, theirs.entry);
   }
@@ -362,18 +363,10 @@ export class SyncEngine {
     this.old = inOrder(old);
     let failed = 0;
     const run = async (batch: Work[]) => (failed += await this.carryOut(batch));
-    for (const work of recent.filter(({ step }) => step === 'merge')) await run([work]);
-    // A merge may have turned one into a copy.
-    const wanted = inOrder(
-      recent.map((work) => this.again(work)).filter((work) => work !== undefined),
-      // Little time, and what a conversation goes on with is small.
-      only ? (work) => -added(work) : changedAt,
-    );
-    const copies = (steps: readonly Step[]) => batches(wanted.filter(({ step }) => steps.includes(step)));
-    await Promise.all([
-      only === 'push' ? undefined : inTurn(copies(['pull', 'drop-here']), run),
-      only === 'pull' ? undefined : inTurn(copies(['push', 'drop-there']), run),
-    ]);
+    // Changing over there is little time: one big file must not keep all the small ones.
+    const wanted = only ? inOrder(recent, (work) => -toCopy(work), false) : inOrder(recent);
+    const some = (...steps: Step[]) => batches(wanted.filter(({ step }) => steps.includes(step)));
+    await Promise.all(only ? [inTurn(some(...STEPS[only], 'merge'), run)] : [inTurn(some(...STEPS.pull, 'merge'), run), inTurn(some(...STEPS.push), run)]);
     await this.save(this.files);
     if (!only) this.drainOld();
     // But for files that did not work out, which are known by name (`status`).
@@ -423,7 +416,7 @@ export class SyncEngine {
     const changedAt = Math.max(here?.[1] ?? 0, there?.[1] ?? 0);
     const links = (here && isLink(here)) || (there && isLink(there));
     const aged = !both.tree.vital && this.now() - changedAt > RECENT_MS;
-    return !links && (aged || added({ both, path, step }) > BIG);
+    return !links && (aged || toCopy({ both, path, step }) > BIG);
   }
 
   /** The same file looked at once more; `undefined`: nothing to do any more. */
@@ -465,12 +458,13 @@ export class SyncEngine {
         return this.copy(batch, there, here);
       case 'drop-there':
       case 'drop-here':
-        await (batch[0]!.step === 'drop-here' ? here : there).discard(paths);
-        for (const work of batch) this.settle(work, undefined);
+        await this.discard(batch, paths, batch[0]!.step === 'drop-here' ? here : there);
         return 0;
-      case 'merge':
-        for (const work of batch) await this.merge(work, here, there);
-        return 0;
+      case 'merge': {
+        let failed = 0;
+        for (const work of batch) failed += await this.merge(work, here, there);
+        return failed;
+      }
       default:
         return 0;
     }
@@ -480,8 +474,8 @@ export class SyncEngine {
     const wanted = batch.map((work) => {
       const { both, path, step } = work;
       const old = (step === 'push' ? both.there : both.here).get(path);
-      const adds = old && old[0] > 0 && GROWS.test(path) && !both.whole.has(path);
-      return { path: pathOf(work), ...(adds ? { from: old[0] } : {}) };
+      const from = work.from ?? (old && old[0] > 0 && GROWS.test(path) && !both.whole.has(path) ? old[0] : undefined);
+      return { path: pathOf(work), over: old ?? null, ...(from ? { from } : {}) };
     });
     const taken = await transfer(from, to, wanted, false, this.underWay);
     let failed = 0;
@@ -493,10 +487,16 @@ export class SyncEngine {
         return;
       }
       failed++;
-      if (problem === 'changed' && wanted[i]!.from !== undefined) work.both.whole.add(work.path);
-      else if (problem !== 'changed' && problem !== 'in-use') this.noteFailure(work, problem);
+      if (problem === 'differs') work.both.whole.add(work.path);
+      // What was `changed` looks different next time. If not, there is something about it that nobody sees.
+      else if (problem !== 'in-use') this.noteFailure(work, problem);
     });
     return failed;
+  }
+
+  private async discard(batch: Work[], paths: string[], side: SyncSide): Promise<void> {
+    await side.discard(paths, batch.map(({ both, path, step }) => (step === 'drop-here' ? both.here : both.there).get(path) ?? null));
+    for (const work of batch) this.settle(work, undefined);
   }
 
   private noteFailure({ both, path, step }: Work, problem: string | undefined): void {
@@ -512,45 +512,63 @@ export class SyncEngine {
     return failure !== undefined && failure.times >= TRIES && sameEntry(failure.here, both.here.get(path)) && sameEntry(failure.there, both.there.get(path));
   }
 
-  /** Changed on both sides. Leaves behind a file that only one side has to be given. */
-  private async merge(work: Work, here: SyncSide, there: SyncSide): Promise<void> {
+  /** Changed on both sides: one counts, the other is set aside. Returns how many did not work out. */
+  private async merge(work: Work, here: SyncSide, there: SyncSide): Promise<number> {
     const { both, path } = work;
     const full = pathOf(work);
     const [ours, theirs] = [both.here.get(path)!, both.there.get(path)!];
+    const agreed = both.agreed.get(path);
     const files = !isLink(ours) && !isLink(theirs);
-    /** As if only the other one had been changed. */
-    const takeTheirs = () => both.agreed.set(path, ours);
-    const takeOurs = () => both.agreed.set(path, theirs);
     if (files && ours[0] === theirs[0] && (await sameContent(here, there, full))) {
       await here.touch(full, theirs);
       this.settle(work, theirs);
-      return;
+      return 0;
     }
-    if (files && GROWS.test(path) && (await sameContent(here, there, full, Math.min(ours[0], theirs[0])))) {
-      if (ours[0] > theirs[0]) takeOurs();
-      else takeTheirs();
-      return;
+    if (files && basename(path) === 'MEMORY.md') {
+      const [mine, other] = await Promise.all([this.read(here, full), this.read(there, full)]);
+      if (!mine.entry || !other.entry) return 1;
+      const text = mergeLines(mine.data.toString('utf8'), other.data.toString('utf8'));
+      const [taken] = await this.put(full, Buffer.from(text), ours, { at: this.now(), over: ours });
+      both.here.set(path, taken!.entry!);
+      both.agreed.set(path, theirs);
+      return this.copy([{ both, path, step: 'push' }], here, there);
     }
-    // Never the same before: this machine's word counts.
-    const oursWins = !both.agreed.get(path) || (ours[1] >= theirs[1] && !isLink(theirs));
-    if (files) {
-      const [mine, other] = await Promise.all([single(await here.give([{ path: full }])), single(await there.give([{ path: full }]))]);
-      if (!mine.entry || !other.entry) return;
-      if (basename(path) === 'MEMORY.md') {
-        const text = mergeLines(mine.data.toString('utf8'), other.data.toString('utf8'));
-        const [taken] = await this.put(full, Buffer.from(text), ours, this.now());
-        both.here.set(path, taken!.entry!);
-        takeOurs();
-        return;
-      }
-      await this.put(join(CONFLICTS, datedName(full)), oursWins ? other.data : mine.data, oursWins ? other.entry : mine.entry);
-      if (GROWS.test(path)) both.whole.add(path);
-      // The last lines of a cut-off conversation (above) are kept, but nothing anyone has to look at.
-      else if (both.agreed.get(path)) this.conflicts.add(`~/${full}`);
+    const grows = files && GROWS.test(path);
+    /** Up to here they are the same. */
+    const shared = grows ? await sharedStart(here, there, full, [Math.min(ours[0], theirs[0]), agreed?.[0] ?? 0]) : 0;
+    const oursWins =
+      // One is only behind.
+      (shared > 0 && shared === theirs[0]) ||
+      (!(shared > 0 && shared === ours[0]) &&
+        // A conversation went on where someone was on duty. The clock does not tell: woken up, this machine may still have written a line.
+        !(grows && !this.deps.onDuty()) &&
+        // Never the same before: this machine's word counts.
+        (!agreed || (ours[1] >= theirs[1] && !isLink(theirs))));
+    const loses = oursWins ? theirs : ours;
+    if (files && loses[0] > shared) {
+      const lost = await this.read(oursWins ? there : here, full, shared);
+      if (!lost.entry) return 1;
+      await this.put(join(CONFLICTS, datedName(full)), lost.data, lost.entry);
+      // The last lines of a cut-off conversation are kept, but nothing anyone has to look at.
+      if (agreed && !grows) this.conflicts.add(`~/${full}`);
     }
-    this.deps.log('info', 'changed-on-both', { path: full, kept: oursWins ? 'here' : 'there' });
-    if (oursWins) takeOurs();
-    else takeTheirs();
+    if (loses[0] !== shared) this.deps.log('info', 'changed-on-both', { path: full, kept: oursWins ? 'here' : 'there' });
+    // As if only the other one had been changed. A conversation in two versions still has to be known by what they share.
+    if (shared === 0 || shared === loses[0]) both.agreed.set(path, loses);
+    if (grows && shared === 0) both.whole.add(path);
+    const copy: Work = { both, path, step: oursWins ? 'push' : 'pull', ...(shared > 0 ? { from: shared } : {}) };
+    return oursWins ? this.copy([copy], here, there) : this.copy([copy], there, here);
+  }
+
+  /** One file, or what follows the first `from` bytes. */
+  private async read(side: SyncSide, path: string, from = 0): Promise<{ entry: Entry | null; data: Buffer }> {
+    const stream = await side.give([{ path, ...(from > 0 ? { from } : {}) }]);
+    this.underWay.add(stream);
+    try {
+      return await single(stream);
+    } finally {
+      this.underWay.delete(stream);
+    }
   }
 
   // ---- both kinds --------------------------------------------------------
@@ -619,12 +637,12 @@ export class SyncEngine {
     both.failed.delete(path);
   }
 
-  private put(path: string, data: Buffer, like: Entry, at?: number): Promise<Taken[]> {
+  private put(path: string, data: Buffer, like: Entry, { at, over }: { at?: number; over?: Entry } = {}): Promise<Taken[]> {
     const entry: Entry = [data.length, at ?? like[1], like[2]];
     return this.deps.here.take(
       pack(
         (async function* () {
-          yield { path, entry, body: Readable.from([data]) as AsyncIterable<Buffer> };
+          yield { path, entry, ...(over ? { over } : {}), body: Readable.from([data]) as AsyncIterable<Buffer> };
         })(),
       ),
       true,
@@ -699,7 +717,7 @@ function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>, me
 async function transfer(
   from: SyncSide,
   to: SyncSide,
-  wanted: Array<{ path: string; from?: number }>,
+  wanted: Wanted[],
   together?: boolean,
   underWay?: Set<Readable>,
 ): Promise<Taken[]> {
@@ -719,13 +737,26 @@ async function sameContent(here: SyncSide, there: SyncSide, path: string, bytes?
   return ours === theirs;
 }
 
+/** The longest of these beginnings that is the same on both. */
+async function sharedStart(here: SyncSide, there: SyncSide, path: string, lengths: number[]): Promise<number> {
+  for (const bytes of lengths) if (bytes > 0 && (await sameContent(here, there, path, bytes))) return bytes;
+  return 0;
+}
+
 const changedAt = ({ both, path }: Work): number => Math.max(both.here.get(path)?.[1] ?? 0, both.there.get(path)?.[1] ?? 0);
-/** How much there is to copy, more or less. */
-const added = ({ both, path }: Work): number => Math.abs((both.here.get(path)?.[0] ?? 0) - (both.there.get(path)?.[0] ?? 0));
+/** How much goes over the line, more or less. */
+const toCopy = ({ both, path, step }: Work): number => {
+  const [ours, theirs] = [both.here, both.there].map((side) => Math.max(side.get(path)?.[0] ?? 0, 0)) as [number, number];
+  const adds = GROWS.test(path) && !both.whole.has(path);
+  if (step === 'push') return adds && theirs <= ours ? ours - theirs : ours;
+  if (step === 'pull') return adds && ours <= theirs ? theirs - ours : theirs;
+  if (step === 'merge') return ours + theirs - (adds ? 2 * Math.min(both.agreed.get(path)?.[0] ?? 0, ours, theirs) : 0);
+  return 0;
+};
 /** What the other machine cannot do without, then the newest. */
-const inOrder = (list: Work[], first: (work: Work) => number = changedAt): Work[] =>
+const inOrder = (list: Work[], first: (work: Work) => number = changedAt, vitalFirst = true): Work[] =>
   list
-    .map((work) => ({ work, vital: work.both.tree.vital ? 1 : 0, rank: first(work) }))
+    .map((work) => ({ work, vital: vitalFirst && work.both.tree.vital ? 1 : 0, rank: first(work) }))
     .sort((a, b) => b.vital - a.vital || b.rank - a.rank)
     .map(({ work }) => work);
 
@@ -734,8 +765,9 @@ function* batches(list: Work[]): Generator<Work[]> {
   let batch: Work[] = [];
   let bytes = 0;
   for (const work of list) {
-    const size = added(work);
-    if (batch.length > 0 && (batch[0]!.step !== work.step || batch.length >= BATCH_FILES || bytes + size > BATCH_BYTES)) {
+    const size = toCopy(work);
+    // One that has to be compared first is on its own: whatever goes wrong with it is only about it.
+    if (batch.length > 0 && (work.step === 'merge' || batch[0]!.step !== work.step || batch.length >= BATCH_FILES || bytes + size > BATCH_BYTES)) {
       yield batch;
       batch = [];
       bytes = 0;

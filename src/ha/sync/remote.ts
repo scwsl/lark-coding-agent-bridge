@@ -1,5 +1,5 @@
 import { callPeer, sendToPeer, streamFromPeer, type PeerIntakes, type PeerRoutes } from '../peer-link';
-import { RefusedError, type SyncSide, type Taken, type TreeQuestion } from './side';
+import { RefusedError, type SyncSide, type Taken, type TreeQuestion, type Wanted } from './side';
 import type { Entry } from './tree';
 
 /** Going through a big tree for the first time takes a while. */
@@ -16,7 +16,7 @@ export function remoteSide(socketPath: string): SyncSide {
       (await sendToPeer<{ taken: Taken[] }>(socketPath, `sync/take${together ? '?together' : ''}`, stream)).taken,
     hash: async (path, bytes) => (await callPeer<{ hash: string }>(socketPath, 'sync/hash', { path, bytes }, HASH_TIMEOUT_MS)).hash,
     touch: async (path, entry) => void (await callPeer(socketPath, 'sync/touch', { path, entry }).catch(refused)),
-    discard: async (paths) => void (await callPeer(socketPath, 'sync/discard', { paths }, LOOK_TIMEOUT_MS).catch(refused)),
+    discard: async (paths, seen) => void (await callPeer(socketPath, 'sync/discard', { paths, seen }, LOOK_TIMEOUT_MS).catch(refused)),
   };
 }
 
@@ -32,10 +32,10 @@ export function sideRoutes(side: SyncSide): { routes: PeerRoutes; intakes: PeerI
   return {
     routes: {
       'sync/look': ({ questions }) => side.look(questions as TreeQuestion[]),
-      'sync/give': ({ wanted }) => side.give(wanted as Array<{ path: string; from?: number }>),
+      'sync/give': ({ wanted }) => side.give(wanted as Wanted[]),
       'sync/hash': async ({ path, bytes }) => ({ hash: await side.hash(path as string, bytes as number | undefined) }),
       'sync/touch': ({ path, entry }) => side.touch(path as string, entry as Entry),
-      'sync/discard': ({ paths }) => side.discard(paths as string[]),
+      'sync/discard': ({ paths, seen }) => side.discard(paths as string[], seen as Array<Entry | null> | undefined),
     },
     intakes: {
       'sync/take': async (body, query) => ({ taken: await side.take(body, query.has('together')) }),
