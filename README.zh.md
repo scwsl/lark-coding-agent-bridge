@@ -633,6 +633,10 @@ bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、�
 
 旧版 `sandbox` 写法不再读取：只有 `sandbox`、没有 `permissions` 的 profile 会加载失败，并提示改写为 `permissions`；与 `permissions` 并存的 `sandbox` 会被忽略。
 
+## 双机双活（默认关闭）
+
+两台 Mac 一起跑同一个 bot：平时主机收消息、从机分担任务，一台离线另一台完全接管，不会两台重复处理。用法、配置和退回单机的办法见 [docs/ha.md](docs/ha.md)。
+
 ## 数据目录
 
 | 路径 | 内容 |
@@ -653,6 +657,7 @@ bridge 会检查所选目录存在、是目录，并且不是 `/`、Home 根、�
 | `~/.lark-channel/profiles/<profile>/logs/` | 结构化运行日志 |
 | `~/.lark-channel/registry/processes.json` | 本机进程注册表 |
 | `~/.lark-channel/registry/locks/` | profile lock 和 app lock |
+| `~/.lark-channel/ha*.json`、`ha-*/` | 双机双活的配置、值班状态和同步留底（[docs/ha.md](docs/ha.md)） |
 | `~/.lark-channel/agent-children/<pid>.json` | 每个 bridge 进程启动的 agent 子进程；进程异常退出后由下一个 bridge 据此清理 |
 
 设置 `LARK_CHANNEL_HOME=/path/to/state` 可以迁移整棵本地状态目录。`LARK_CHANNEL_LOG_DAYS` 可以调整日志保留天数。
