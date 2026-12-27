@@ -167,9 +167,9 @@ function seat(allowed: readonly number[], rung: number): number {
 /**
  * Where this run lands. `target` is the rating (a rung index; undefined when
  * the rating failed or was skipped: a running conversation stays, a new one
- * starts at the bottom — see {@link unratedStartRung}), `current` the scope's state when the run
- * continues its conversation (undefined: a new one). `allowed` must be
- * non-empty and ascending.
+ * starts at the bottom — callers pass {@link unratedStartRung} when the rating
+ * failed), `current` the scope's state when the run continues its conversation
+ * (undefined: a new one). `allowed` must be non-empty and ascending.
  */
 export function decideRung(input: {
   ladder: readonly AutoEffortRung[];
