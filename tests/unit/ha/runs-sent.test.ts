@@ -69,6 +69,7 @@ function setup(overrides: Partial<SentRunsDeps> = {}, knowledgeSocket?: string) 
   };
   let duty = true;
   const sent = new SentRuns({
+    note: '取代码的办法',
     call: async (route, body) => (await reach(route, body)) as never,
     stream: async (route, body) => {
       const stream = (await reach(route, body)) as Readable;
@@ -209,6 +210,7 @@ describe('派到从机的任务', () => {
     expect(prompt).toContain('- Bash：git push\n  已做完：pushed ok\n- Bash：send it\n  **做到一半断开');
     // The first turn was over, and all of it is here.
     expect(prompt).not.toContain('earlier');
+    expect(prompt).toContain('- 取代码的办法');
     expect(prompt.endsWith('下一条')).toBe(true);
   });
 

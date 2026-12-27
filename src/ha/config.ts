@@ -93,7 +93,14 @@ function runRules(value: Record<string, unknown>): RunRules {
     if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`ha.json: runs.${key} must be a positive whole number`);
     return n as number;
   };
-  return { auto, busy: count('busy', 2), max: count('max', 4), here: strings(value.here, 'runs.here'), there: strings(value.there, 'runs.there') };
+  return {
+    auto,
+    busy: count('busy', 2),
+    max: count('max', 4),
+    here: strings(value.here, 'runs.here'),
+    there: strings(value.there, 'runs.there'),
+    ...optional(value, 'note'),
+  };
 }
 
 function optional<K extends string>(value: Record<string, unknown>, key: K): { [P in K]?: string } {

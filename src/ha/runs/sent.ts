@@ -35,6 +35,8 @@ export interface SentRunsDeps {
   onSession?(sessionId: string): void;
   /** From here on it is continued on this machine. */
   onHome?(sessionId: string): void;
+  /** Added to what the agent is told when it goes on here. */
+  note?: string;
   /** One question to this machine's knowledge search, as it came. */
   knowledge?(line: string): Promise<string>;
   clock?: HaClock;
@@ -563,7 +565,7 @@ export class SentRun implements AgentRun {
     if (ending.kind === 'refused') {
       this.comeHome();
       this.account(`从机这次接不了（${ending.why}），在主机处理`);
-      return this.goOn(this.trip.away ? { ...opts, prompt: homePrompt(opts.prompt) } : opts, false);
+      return this.goOn(this.trip.away ? { ...opts, prompt: homePrompt(opts.prompt, this.deps.note) } : opts, false);
     }
     // Between two turns, with nothing going on in the background: nothing is left to do.
     if (this.own && !this.midOwn && this.background === 0) return;
@@ -574,18 +576,19 @@ export class SentRun implements AgentRun {
     const base = { ...fresh, ...(sessionId ? { sessionId } : {}) };
     // Fetched after it had ended, the conversation says it all.
     const steps = ending.kind === 'asked' ? [] : [...this.steps.values()];
+    const { note } = this.deps;
     for (const id of this.inFlight) this.out.push({ type: 'tool_result', id, output: '（和从机断开，没有拿到结果）', isError: true });
     if (this.own) {
       // The user's turn is over: this one is told in a message of its own, and the process
       // counts as busy until the work it takes up reports back.
       this.out.push({ type: 'background', count: Math.max(1, this.background) });
       this.out.push({ type: 'done', ...(this.sessionId ? { sessionId: this.sessionId } : {}), terminationReason: 'normal' });
-      return this.goOn({ ...base, prompt: sessionId ? backgroundBackPrompt(ending, steps) : backPrompt(this.prompt, ending, { supplements: [], subagents: true, steps }) }, true);
+      return this.goOn({ ...base, prompt: sessionId ? backgroundBackPrompt(ending, steps, note) : backPrompt(this.prompt, ending, { supplements: [], subagents: true, steps, note }) }, true);
     }
     if (this.background > 0) this.out.push({ type: 'background', count: 0 });
     const next = this.unread.filter((input) => input.preview === undefined).at(-1);
     const supplements = this.unread.filter((input) => input.preview !== undefined).map((input) => input.prompt);
-    return this.goOn({ ...base, prompt: backPrompt(next?.prompt ?? this.prompt, ending, { supplements, subagents: this.background > 0, steps }) }, false);
+    return this.goOn({ ...base, prompt: backPrompt(next?.prompt ?? this.prompt, ending, { supplements, subagents: this.background > 0, steps, note }) }, false);
   }
 
   private comeHome(): void {

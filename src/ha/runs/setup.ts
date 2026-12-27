@@ -64,6 +64,7 @@ export function placeRuns(opts: {
     onSession: (sessionId) => placements.set(sessionId, 'hosted'),
     onHome: (sessionId) => placements.delete(sessionId),
     knowledge: (line) => askLine(knowledgeSocket(profileDir), line, KNOWLEDGE_MS),
+    ...(rules.note ? { note: rules.note } : {}),
     ...(times?.sent ? { times: times.sent } : {}),
   });
   const pool = claudeAccountPool(profileDir);

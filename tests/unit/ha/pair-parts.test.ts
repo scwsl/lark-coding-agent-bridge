@@ -36,6 +36,7 @@ describe('ha.json', () => {
   it('reads which runs go to the standby: none unless it is said, by name only unless "auto" is on', () => {
     expect(parseHaConfig(primary)).not.toHaveProperty('runs');
     expect(parseHaConfig({ ...primary, runs: {} })?.runs).toEqual({ auto: false, busy: 2, max: 4, here: [], there: [] });
+    expect(parseHaConfig({ ...primary, runs: { note: '先取代码' } })?.runs?.note).toBe('先取代码');
     expect(parseHaConfig({ ...primary, runs: { auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'] } })?.runs).toEqual({
       auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'],
     });

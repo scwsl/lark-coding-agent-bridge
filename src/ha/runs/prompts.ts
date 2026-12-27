@@ -74,11 +74,12 @@ function brief(text: string | undefined): string {
 export function backPrompt(
   original: string,
   reason: BackReason,
-  more: { supplements: readonly string[]; subagents: boolean; steps: readonly Step[] },
+  more: { supplements: readonly string[]; subagents: boolean; steps: readonly Step[]; note?: string | undefined },
 ): string {
   return [
     `[bridge] 这条消息刚才派给另一台机器（从机）处理，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '没做完就中断了'}。现在由主机接着做，已经做完的部分在上面的对话里${reason.kind === 'asked' ? '' : '（最后一小段可能没有传回来）'}。${HOME_NOTE}`,
     CHECK_FIRST,
+    ...(more.note ? [`- ${more.note}`] : []),
     ...(more.subagents ? [SUBAGENTS] : []),
     ...stepsDone(more.steps),
     ...(more.supplements.length > 0 ? ['', '处理期间用户补充过（可能还没有看到）：', ...more.supplements] : []),
@@ -90,10 +91,11 @@ export function backPrompt(
 }
 
 /** The user's turn was over; what went on in the background over there was not. */
-export function backgroundBackPrompt(reason: BackReason, steps: readonly Step[]): string {
+export function backgroundBackPrompt(reason: BackReason, steps: readonly Step[], note?: string): string {
   return [
     `[bridge] 这个会话在另一台机器（从机）上还有后台任务没跑完，${reason.kind === 'asked' ? `它说做不了：${reason.why || '没有写原因'}` : '那边中断了'}，现在由主机接着做。${HOME_NOTE}`,
     CHECK_FIRST,
+    ...(note ? [`- ${note}`] : []),
     SUBAGENTS,
     ...stepsDone(steps),
     '',
@@ -116,10 +118,10 @@ export function awayPrompt(original: string, note: string): string {
   ].join('\n');
 }
 
-/** …and of one that was on the standby. */
-export function homePrompt(original: string): string {
+/** …and of one that was on the standby; `note`: how to get at what was left there. */
+export function homePrompt(original: string, note = ''): string {
   return [
-    `[bridge] 从这条消息起，这个会话改在主机上处理（之前在从机）。对话和常用目录两台是同步的；从机上的${LEFT_BEHIND}${HOME_NOTE}`,
+    `[bridge] 从这条消息起，这个会话改在主机上处理（之前在从机）。对话和常用目录两台是同步的；从机上的${LEFT_BEHIND}${note}${HOME_NOTE}`,
     '',
     original,
   ].join('\n');

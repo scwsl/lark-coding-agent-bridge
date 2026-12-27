@@ -19,6 +19,8 @@ export interface RunRules {
   here: string[];
   /** Words that tell of long work: rather over there. */
   there: string[];
+  /** What to know when a conversation comes back, e.g. how to get at code that was not committed over there. */
+  note?: string;
 }
 
 export interface Situation {
@@ -209,7 +211,7 @@ export class Placing implements ClaudeElsewhere {
       if (problem) log.warn('ha', 'run-moved-without-files', { runId: opts.runId, problem });
     }
     placements.delete(sessionId);
-    return { ...shown, prompt: homePrompt(opts.prompt) };
+    return { ...shown, prompt: homePrompt(opts.prompt, rules.note) };
   }
 
   /** A single big file is not given up halfway by itself: whoever waits for it may still go on. */
