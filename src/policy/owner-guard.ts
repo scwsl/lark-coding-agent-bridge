@@ -70,6 +70,35 @@ export interface QueryTool {
 }
 
 /**
+ * Commands that print the owner's tokens or passwords. The files they live in
+ * are fenced already; these get at them without naming a file. Skill scripts
+ * that read the keychain themselves are not affected: only the command line and
+ * scripts the run could have written are judged.
+ */
+const CREDENTIAL_COMMANDS: readonly string[] = [
+  // The macOS keychain, by any caller: a shell, or `['security', 'find-…']`.
+  String.raw`\bfind-(?:generic|internet)-password\b|\bdump-keychain\b|\bsecurity\s+(?:-\w+\s+)*(?:export\b|-i\b)`,
+  // Git's stored logins.
+  String.raw`\bgit\b[^\n;|&]*\scredential(?:-[\w-]+)?\s+(?:fill|get)\b|\bgit-credential-[\w-]+\s+get\b`,
+  // Prints the request headers, the login among them.
+  String.raw`\bjira\s[^\n;|&]*--debug\b`,
+  // Prints how each tool server is started, tokens in its arguments included.
+  String.raw`\bclaude\s+mcp\s+(?:get|list)\b`,
+  // An interactive shell loads ~/.zshrc, which exports tokens.
+  String.raw`\b(?:zsh|bash)\s+(?:-\w+\s+)*-[a-z]*i[a-z]*(?=\s|$)`,
+  // The environment of other processes: `ps eww`, `ps auxe`, `ps -E`. Plain
+  // `ps -e` lists every process and `ps -o etime` a column; both stay open.
+  String.raw`(?:^|[\s;|&(\x60/])ps\s+(?:-\S+\s+)*(?:-[A-Za-z]*E[A-Za-z]*|[AaCcEefhjLlMmOoprSTtUuvwXx]*[eE][AaCcEefhjLlMmOoprSTtUuvwXx]*)(?=$|[\s;|&)\x60'"])`,
+];
+
+/**
+ * Tools that run code or open files outside the guard hook's sight: the owner's
+ * IDE (a terminal, run configurations, saved database logins) and Playwright's
+ * code runner. Closed to every guest run.
+ */
+const UNGUARDED_EXEC_TOOLS: readonly string[] = ['mcp__idea', 'mcp__playwright__browser_run_code_unsafe'];
+
+/**
  * The query scripts of the synced skill libraries, each only when it checks
  * its statements with the shared read-only check: an older copy, whose own
  * check could be talked round, stays under the shell rules.
@@ -229,8 +258,14 @@ export function ownerOnlyGuard(opts: {
       join(lc, 'profiles', '*', 'lark-cli', '**'),
       join(lc, 'profiles', '*', 'logs', '**'),
     ],
-    deniedTools: (opts.deniedTools ?? []).filter((t) => !(opts.grantedTools ?? []).includes(t)),
-    deniedCommands: (opts.deniedCommands ?? []).filter((re) => !(opts.grantedTools ?? []).includes(re)),
+    deniedTools: [
+      ...UNGUARDED_EXEC_TOOLS,
+      ...(opts.deniedTools ?? []).filter((t) => !(opts.grantedTools ?? []).includes(t)),
+    ],
+    deniedCommands: [
+      ...CREDENTIAL_COMMANDS,
+      ...(opts.deniedCommands ?? []).filter((re) => !(opts.grantedTools ?? []).includes(re)),
+    ],
     hookScript: join(root, 'bin', 'bridge-guard.mjs'),
     openDirs: [
       ...guestRoots.map((path) => ({ path, readOnly: false })),
@@ -450,7 +485,7 @@ export function claudeGuardArgs(
     hooks: {
       PreToolUse: [
         {
-          matcher: 'Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep',
+          matcher: 'Bash|Monitor|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep',
           hooks: [{ type: 'command', command: `"${nodeBinary}" "${guard.hookScript}"` }],
         },
       ],

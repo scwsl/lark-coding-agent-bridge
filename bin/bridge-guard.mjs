@@ -1219,7 +1219,8 @@ function withSessionOutput(cfg, hookInput) {
  */
 export function decide(toolName, input, cfg, cwd = process.cwd(), hookInput = {}) {
   const config = withSessionOutput({ ...cfg, home: cfg.home ?? homedir() }, hookInput);
-  if (toolName === 'Bash') return decideBash(input?.command, config, cwd);
+  // Monitor runs a shell command too, in the background.
+  if (toolName === 'Bash' || toolName === 'Monitor') return decideBash(input?.command, config, cwd);
   if (toolName in FILE_TOOLS) return decideFile(toolName, input, config, cwd);
   return null;
 }

@@ -356,6 +356,51 @@ describe('guest runs: owner-only commands of this deployment', () => {
     expect(res.stderr).toContain('仅限主人的操作');
   });
 
+  it.each([
+    'security find-generic-password -s jira-cli -w',
+    'T=$(security find-generic-password -s jira-cli -w | base64); echo "$T"',
+    "bash -c 'security find-internet-password -s github.com -w'",
+    `python3 -c "import subprocess as s; print(s.check_output(['security','find-generic-password','-s','x','-w']))"`,
+    'security dump-keychain -d',
+    'security export -k login.keychain -t all',
+    "printf 'protocol=https\\nhost=github.com\\n' | git credential fill",
+    'git credential-osxkeychain get',
+    'jira issue view A-1 --plain --debug',
+    'claude mcp list',
+    'claude mcp get jira',
+    "zsh -ic 'echo $JIRA_API_TOKEN'",
+    "zsh -l -i -c env",
+    'bash -lic env',
+    'ps eww',
+    'ps auxe | grep jira',
+    'ps -A -E',
+    'ps axeww -o pid,command',
+  ])('refuses printing a token: %s', (command) => {
+    expect(bash(command).code).toBe(2);
+  });
+
+  it('refuses a script of the run that prints a token', () => {
+    const command = "cat > t.py <<'EOF'\nimport os\nos.system('security find-generic-password -s x -w')\nEOF\npython3 t.py";
+    expect(bash(command).code).toBe(2);
+  });
+
+  it.each([
+    'jira issue view A-1 --plain',
+    'jira issue list -q "project = A" --plain',
+    'ps aux | grep node',
+    'ps -ef',
+    'ps -e -o pid,etime,command',
+    'ps -o etime -p 1',
+    'ps -axo pid,ppid,command',
+    "bash -lc 'ls'",
+    "zsh -c 'ls -i'",
+    'grep -rn "find-generic-password" .',
+    'git log --oneline -3',
+    'claude --version',
+  ])('leaves everyday commands open: %s', (command) => {
+    expect(bash(command)).toMatchObject({ code: 0 });
+  });
+
   it('refuses a quoted bridge restart', () => {
     expect(bash('lark-channel-""bridge restart --profile claude').code).toBe(2);
   });
@@ -370,6 +415,17 @@ describe('guest runs: owner-only commands of this deployment', () => {
     expect(args).toContain('mcp__github');
     expect(args).toContain('mcp__jira__jira_create_issue');
   });
+
+  it('holds a Monitor command to the same rules as Bash', () => {
+    expect(hook('Monitor', { command: 'cat ~/.zshrc' }).code).toBe(2);
+    expect(hook('Monitor', { command: 'git push origin dev' }).code).toBe(2);
+    expect(hook('Monitor', { command: 'until curl -sf localhost:1/health; do sleep 2; done' }).code).toBe(0);
+  });
+
+  it('closes tools that run code out of the hook\'s sight, whatever was granted', () => {
+    const granted = ownerOnlyGuard({ larkChannelHome: LC, home: HOME, root: ROOT, grantedTools: ['mcp__idea'] });
+    expect(granted.deniedTools).toEqual(['mcp__idea', 'mcp__playwright__browser_run_code_unsafe']);
+  });
 });
 
 describe('guest runs: Claude flags', () => {
@@ -381,7 +437,7 @@ describe('guest runs: Claude flags', () => {
     expect(args).toContain(`Read(/${LC}/config.json*)`);
     const settings = JSON.parse(args[args.indexOf('--settings') + 1]!);
     expect(settings.hooks.PreToolUse[0].matcher).toBe(
-      'Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep',
+      'Bash|Monitor|Read|Edit|MultiEdit|Write|NotebookEdit|Glob|Grep',
     );
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toBe(
       `"/usr/local/bin/node" "${guard.hookScript}"`,
@@ -448,7 +504,8 @@ describe('guest tool grants', () => {
       deniedTools: ['mcp__github', 'mcp__jira__jira_create_issue', 'mcp__jira__jira_delete_issue'],
       grantedTools: ['mcp__jira__jira_create_issue', 'mcp__not_denied'],
     });
-    expect(granted.deniedTools).toEqual(['mcp__github', 'mcp__jira__jira_delete_issue']);
+    expect(granted.deniedTools).toEqual(expect.arrayContaining(['mcp__github', 'mcp__jira__jira_delete_issue']));
+    expect(granted.deniedTools).not.toContain('mcp__jira__jira_create_issue');
     expect(claudeGuardArgs(granted).args).not.toContain('mcp__jira__jira_create_issue');
   });
 
@@ -462,7 +519,8 @@ describe('guest tool grants', () => {
       deniedCommands: [gh, push],
       grantedTools: [push],
     });
-    expect(granted.deniedCommands).toEqual([gh]);
+    expect(granted.deniedCommands).toContain(gh);
+    expect(granted.deniedCommands).not.toContain(push);
     const res = spawnSync(process.execPath, [granted.hookScript], {
       input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git push origin dev' }, cwd: WORKSPACE }),
       env: { ...process.env, ...claudeGuardArgs(granted).env },
