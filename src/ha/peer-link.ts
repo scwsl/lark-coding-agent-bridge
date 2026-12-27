@@ -12,6 +12,12 @@ const BODY_LIMIT = 16 * 1024 * 1024;
 const CALL_TIMEOUT_MS = 8_000;
 /** Streams take as long as they take, as long as something arrives. */
 const IDLE_TIMEOUT_MS = 45_000;
+/**
+ * A connection for every request. Kept ones are closed by the answering side
+ * after 5 idle seconds, and a request sent just then is lost ("socket hang
+ * up") — nothing to repeat blindly when it starts a run or carries files.
+ */
+const OWN_CONNECTION = { agent: false } as const;
 
 /** May answer with a stream of bytes instead of a value. */
 export type PeerRoutes = Record<string, (body: Record<string, unknown>) => unknown>;
@@ -92,7 +98,7 @@ async function jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 export function callPeer<T>(socketPath: string, route: string, body: unknown = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const req = request(
-      { socketPath, path: `/${route}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) },
+      { ...OWN_CONNECTION, socketPath, path: `/${route}`, method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(timeoutMs) },
       (res) => {
         let text = '';
         res.setEncoding('utf8');
@@ -127,7 +133,7 @@ export function streamFromPeer(socketPath: string, route: string, body: unknown)
 
 function exchange(socketPath: string, route: string, body: Readable): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path: `/${route}`, method: 'POST' });
+    const req = request({ ...OWN_CONNECTION, socketPath, path: `/${route}`, method: 'POST' });
     req.setTimeout(IDLE_TIMEOUT_MS, () => req.destroy(new Error(`${route}: nothing for ${IDLE_TIMEOUT_MS / 1000} s`)));
     req.once('error', reject);
     req.once('response', (res) => {
