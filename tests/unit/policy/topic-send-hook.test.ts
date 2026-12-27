@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkHtmlFileSend, checkTopicSend } from '../../../bin/topic-send-hook.mjs';
+import { checkHtmlFileSend, checkProcessMatch, checkTopicSend } from '../../../bin/topic-send-hook.mjs';
 import { topicSendHookSettings } from '../../../src/agent/claude/adapter';
 
 const ctx = {
@@ -104,6 +104,44 @@ describe('HTML 发送守卫 checkHtmlFileSend', () => {
   });
 });
 
+describe('按名字结束进程的守卫 checkProcessMatch', () => {
+  it.each([
+    `pkill -f 'bash -s' -n`,
+    `pkill 'bash -s' -f`,
+    `sudo /usr/bin/pkill -9 -f node -x`,
+    `cd /tmp && pgrep -f "sleep 30" -n | xargs kill`,
+    `kill $(pgrep -f 'x y' -o)`,
+    `ssh host "pkill -f 'bash -s' -n"`,
+    `/tmp/w.sh 'pkill -f abc -n'`,
+    `zsh -s <<'EOF'\npkill -f 'bash -s' -n\nEOF`,
+    `if pgrep -f bridge -q; then echo up; fi`,
+    `pkill -u user -f lark-cli -n`,
+    `killall Finder -9`,
+  ])('拦：%s', (cmd) => {
+    expect(checkProcessMatch(cmd)?.reason).toContain('写在了匹配词后面');
+  });
+
+  it.each([
+    `pkill -n -f 'bash -s'`,
+    `pkill -9 -f node`,
+    `pgrep -fl lark-channel 2>/dev/null | head -3`,
+    `pgrep -u user -f lark-cli`,
+    `pkill -f -- -n`,
+    `pkill -f "socat TCP-LISTEN:3306"`,
+    `killall -9 Finder`,
+    `echo "pkill -f x -n 会误杀"`,
+    `git commit -m "fix: 拦截 pkill -f x -n"`,
+    `grep -rn "pkill -f x -n" docs`,
+    `kill -9 123`,
+  ])('不拦：%s', (cmd) => {
+    expect(checkProcessMatch(cmd)).toBeNull();
+  });
+
+  it('给出先列不杀的写法', () => {
+    expect(checkProcessMatch(`pkill -9 -f 'bash -s' -n`)?.reason).toContain(`pgrep -l -f -n 'bash -s'`);
+  });
+});
+
 describe('话题发送守卫：钩子进程与 settings', () => {
   const run = (env: Record<string, string>, command: string) =>
     spawnSync(process.execPath, ['bin/topic-send-hook.mjs'], {
@@ -125,6 +163,11 @@ describe('话题发送守卫：钩子进程与 settings', () => {
 
   it('HTML 发送守卫不依赖 run-context', () => {
     const out = run({ LARK_CHANNEL_RUN_CONTEXT: '' }, 'lark-cli im +messages-reply --message-id om_a --file r.html');
+    expect(JSON.parse(out.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
+  it('按名字结束进程的守卫不依赖 run-context', () => {
+    const out = run({ LARK_CHANNEL_RUN_CONTEXT: '' }, `pkill -f 'bash -s' -n`);
     expect(JSON.parse(out.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
