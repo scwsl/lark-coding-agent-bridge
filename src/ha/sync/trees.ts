@@ -52,21 +52,29 @@ export function parseSyncList(raw: unknown): SyncTree[] {
   return trees.map((tree: Record<string, unknown>, i) => {
     const wrong = (what: string): Error => new Error(`ha-sync.json: trees[${i}]: ${what}`);
     for (const key of Object.keys(tree)) {
-      if (!['name', 'path', 'only', 'skip', 'maxMb', 'note'].includes(key)) throw wrong(`unknown "${key}"`);
+      if (!['name', 'path', 'only', 'skip', 'maxMb', 'vital', 'note'].includes(key)) throw wrong(`unknown "${key}"`);
     }
-    const { name, path, maxMb } = tree;
+    const { name, path, maxMb, vital } = tree;
     if (typeof name !== 'string' || !/^[a-z0-9-]+$/.test(name) || names.has(name)) throw wrong('"name" must be unique, a-z 0-9 -');
     names.add(name);
     if (typeof path !== 'string' || !path || path.startsWith('/') || path.startsWith('~') || path.split('/').includes('..')) {
       throw wrong('"path" is relative to the home directory');
     }
     if (maxMb !== undefined && !(typeof maxMb === 'number' && maxMb > 0)) throw wrong('"maxMb" must be a number');
+    if (vital !== undefined && typeof vital !== 'boolean') throw wrong('"vital" is true or false');
     const patterns = (key: 'only' | 'skip') => {
       const list = tree[key];
       if (list === undefined) return {};
       if (!Array.isArray(list) || !list.every((p) => typeof p === 'string' && p)) throw wrong(`"${key}" must be a list of patterns`);
       return { [key]: list as string[] };
     };
-    return { name: `own-${name}`, path, ...patterns('only'), ...patterns('skip'), ...(maxMb ? { max: maxMb * 1024 * 1024 } : {}) };
+    return {
+      name: `own-${name}`,
+      path,
+      ...patterns('only'),
+      ...patterns('skip'),
+      ...(maxMb ? { max: maxMb * 1024 * 1024 } : {}),
+      ...(vital ? { vital } : {}),
+    };
   });
 }

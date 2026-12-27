@@ -43,16 +43,16 @@ describe('what is copied', () => {
 
   it('reads the list of further directories', async () => {
     expect(await loadSyncList(root)).toEqual([]);
-    put('ha-sync.json', JSON.stringify({ trees: [{ name: 'notes', path: 'notes', skip: ['tmp'], maxMb: 2, note: 'why' }, { name: 'bin', path: '.local/bin', only: ['/kbq'] }] }));
+    put('ha-sync.json', JSON.stringify({ trees: [{ name: 'notes', path: 'notes', skip: ['tmp'], maxMb: 2, note: 'why' }, { name: 'bin', path: '.local/bin', only: ['/kbq'], vital: true }] }));
     expect(await loadSyncList(root)).toEqual([
       { name: 'own-notes', path: 'notes', skip: ['tmp'], max: 2 * 1024 * 1024 },
-      { name: 'own-bin', path: '.local/bin', only: ['/kbq'] },
+      { name: 'own-bin', path: '.local/bin', only: ['/kbq'], vital: true },
     ]);
   });
 
   it('refuses a list it does not fully understand: a pattern ignored could send a password', () => {
     const list = (tree: Record<string, unknown>) => () => parseSyncList({ trees: [{ name: 'a', path: 'a', ...tree }] });
-    for (const wrong of [{ exclude: ['x'] }, { skip: 'x' }, { skip: [''] }, { only: [1] }, { path: '/etc' }, { path: '~/x' }, { path: '../x' }, { path: '' }, { name: 'A b' }, { maxMb: '5' }, { maxMb: 0 }]) {
+    for (const wrong of [{ exclude: ['x'] }, { skip: 'x' }, { skip: [''] }, { only: [1] }, { path: '/etc' }, { path: '~/x' }, { path: '../x' }, { path: '' }, { name: 'A b' }, { maxMb: '5' }, { maxMb: 0 }, { vital: 'yes' }]) {
       expect(list(wrong), JSON.stringify(wrong)).toThrow(/ha-sync\.json/);
     }
     expect(() => parseSyncList({})).toThrow();

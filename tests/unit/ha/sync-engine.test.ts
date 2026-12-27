@@ -346,6 +346,13 @@ describe('files that either machine may change', () => {
     expect(get('B', 'notes/new')).toBe('from today');
     await expect.poll(() => has('B', 'notes/old')).toBe(true);
   });
+
+  it('does not wait with what the other machine cannot work without, however old', async () => {
+    const { engine } = await setup({ trees: [{ name: 'notes', path: 'notes', vital: true }] });
+    put('A', 'notes/hook', 'from last year', Date.now() - 400 * 86_400_000);
+    expect(await engine.round()).toBe(true);
+    expect(get('B', 'notes/hook')).toBe('from last year');
+  });
 });
 
 describe('whatever happens', () => {

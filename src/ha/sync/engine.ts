@@ -17,6 +17,8 @@ export interface SyncTree extends TreeSpec {
   state?: number;
   /** Files bigger than this (bytes) stay where they are. */
   max?: number;
+  /** Nothing works on the other machine without these, however long ago they were written. */
+  vital?: boolean;
 }
 
 export interface SyncIntervals {
@@ -352,7 +354,8 @@ export class SyncEngine {
     const [here, there] = [both.here.get(path), both.there.get(path)];
     const changedAt = Math.max(here?.[1] ?? 0, there?.[1] ?? 0);
     const links = (here && isLink(here)) || (there && isLink(there));
-    return !links && (this.now() - changedAt > RECENT_MS || Math.abs((here?.[0] ?? 0) - (there?.[0] ?? 0)) > BIG);
+    const aged = !both.tree.vital && this.now() - changedAt > RECENT_MS;
+    return !links && (aged || Math.abs((here?.[0] ?? 0) - (there?.[0] ?? 0)) > BIG);
   }
 
   /** The same file looked at once more; `undefined`: nothing to do any more. */
