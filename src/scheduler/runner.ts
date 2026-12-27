@@ -449,7 +449,8 @@ export function scheduleLabel(job: ScheduledJob): string {
 
 /**
  * A slot fired well after its time was missed or cut short — by a restart, or
- * by the other machine of a pair going down halfway through it.
+ * by the other machine of a pair going down halfway through it. A restart takes
+ * seconds, so a run of this very slot that was cut short counts however soon.
  */
 const REPLAY_AFTER_MS = 2 * 60_000;
 const REPLAY_INSTRUCTION =
@@ -457,7 +458,9 @@ const REPLAY_INSTRUCTION =
   '先核对已有的产出（台账、已发的消息、已建的单子），已经做完的不要重复做，尤其不要重复发消息、建单、下发指令。';
 
 function isReplay(job: ScheduledJob, firedAt: number): boolean {
-  return job.nextRunAt !== undefined && firedAt - job.nextRunAt > REPLAY_AFTER_MS;
+  if (job.nextRunAt === undefined) return false;
+  if (job.lastRun?.terminal === 'interrupted' && job.lastRun.startedAt >= job.nextRunAt) return true;
+  return firedAt - job.nextRunAt > REPLAY_AFTER_MS;
 }
 
 /**

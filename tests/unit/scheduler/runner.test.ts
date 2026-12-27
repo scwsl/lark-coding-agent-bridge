@@ -172,6 +172,18 @@ describe('scheduled job runs', () => {
     expect(promptOf(1)).toContain('比计划时间晚');
   });
 
+  it('says so when this very slot was cut short, even if a restart took only seconds', async () => {
+    mocks.startRunFlow.mockImplementation(async () => flowEmitting(answer));
+    const promptOf = (n: number) => mocks.startRunFlow.mock.calls[n]?.[0]?.prompt as string;
+    const slot = Date.now() - 20_000;
+    const cut = (startedAt: number) => ({ startedAt, finishedAt: startedAt + 5_000, ok: false, terminal: 'interrupted' });
+    await runScheduledJob(makeDeps(), { ...job(), nextRunAt: slot, lastRun: cut(slot + 1_000) });
+    // Cut short a day ago, this slot is on time.
+    await runScheduledJob(makeDeps(), { ...job(), nextRunAt: slot, lastRun: cut(slot - 86_400_000) });
+    expect(promptOf(0)).toContain('可能已经跑过一部分');
+    expect(promptOf(1)).not.toContain('可能已经跑过一部分');
+  });
+
   it('runs under its own scope and remembers the job’s working directory', async () => {
     mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
     const setCwd = vi.fn();
