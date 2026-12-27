@@ -1,0 +1,628 @@
+import { basename, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { Agreed } from './agreed';
+import { decide, mergeLines, mergeState, type Step, type Way } from './decide';
+import { datedName, RefusedError, TRASH, type SyncSide, type Taken } from './side';
+import { isLink, sameEntry, type Changes, type Entry, type TreeSpec } from './tree';
+import { pack, single } from './wire';
+
+export interface SyncTree extends TreeSpec {
+  /** Names the journal: unique, never reused for something else. */
+  name: string;
+  /**
+   * State of the bridge: written by the machine on duty alone, small, looked
+   * at this often (ms) and copied all at once. Without it: files that may be
+   * edited on either machine.
+   */
+  state?: number;
+}
+
+export interface SyncIntervals {
+  /** The shortest `state` of a tree makes sense at. */
+  stateMs: number;
+  filesMs: number;
+  /** After a failed pass. */
+  retryMs: number;
+  /** `mark` is called this often while all is well. */
+  markMs: number;
+}
+
+const DEFAULT_INTERVALS: SyncIntervals = { stateMs: 1_000, filesMs: 5_000, retryMs: 10_000, markMs: 15_000 };
+
+/** Older than this, or bigger than {@link BIG}: sent when there is nothing better to do. */
+const RECENT_MS = 2 * 24 * 3_600_000;
+const BIG = 32 * 1024 * 1024;
+/** One request carries this much at most, unless a single file is bigger. */
+const BATCH_FILES = 200;
+const BATCH_BYTES = 8 * 1024 * 1024;
+/** Files that only ever get longer. */
+const GROWS = /\.(jsonl|log)$/;
+/** The other machine lost its files rather than deleted them, if this many are gone at once. */
+const MANY = 20;
+const CONFLICTS = '.lark-channel/ha-conflicts';
+/** A file that could not be copied this many times is left alone until it changes. */
+const TRIES = 3;
+/** The order in which these are read: what has left one of them is in the next. */
+const STATE_ORDER = ['intake.json', 'pending.json', 'runs.json'];
+
+export interface SyncDeps {
+  here: SyncSide;
+  /** For state: must not wait behind files. */
+  there: SyncSide;
+  /** The same machine by another connection. */
+  thereForFiles?: SyncSide;
+  trees: readonly SyncTree[];
+  /** Where the journals are kept. */
+  dir: string;
+  /** This machine is on duty: the bridge's state goes from here to there. */
+  onDuty: () => boolean;
+  /** Everything had been copied at this time (wall clock). `ready`: including the files. */
+  mark: (at: number, ready: boolean) => Promise<void>;
+  /** When `mark` was last called, before a restart. */
+  markedAt?: number;
+  log: (level: 'info' | 'warn', event: string, fields?: Record<string, unknown>) => void;
+  intervals?: Partial<SyncIntervals>;
+  now?: () => number;
+}
+
+/** One tree as it is on both machines. */
+interface Both {
+  tree: SyncTree;
+  spec: TreeSpec;
+  agreed: Agreed;
+  here: Map<string, Entry>;
+  there: Map<string, Entry>;
+  sinceHere?: string;
+  sinceThere?: string;
+  /** Not known to be the same. */
+  todo: Set<string>;
+  /** Adding to it did not work out: to be sent whole. */
+  whole: Set<string>;
+  failed: Map<string, { here: Entry | undefined; there: Entry | undefined; times: number }>;
+  lookedAt: number;
+  /** Why it could not be read last time. */
+  problem?: string;
+}
+
+interface Work {
+  both: Both;
+  /** Relative to the tree. */
+  path: string;
+  step: Step;
+}
+
+export interface SyncStatus {
+  stateAt?: number;
+  filesAt?: number;
+  /** Files not known to be the same yet. */
+  outstanding: number;
+  /** Of these: not urgent. */
+  old: number;
+  /** Of these: given up on until they change. */
+  stuck: string[];
+  problem?: string;
+}
+
+/**
+ * Keeps the files of two machines the same. Runs on the primary, which looks
+ * at both sides, decides per file, and has whole batches copied; the other
+ * machine only answers.
+ *
+ * Nothing here assumes that a pass completes: whatever was not copied is
+ * still different when both sides are looked at again.
+ */
+export class SyncEngine {
+  private readonly state: Both[];
+  private readonly files: Both[];
+  private readonly every: SyncIntervals;
+  private readonly now: () => number;
+  private readonly statePasses = new Serial();
+  private readonly filePasses = new Serial();
+  /** Being copied by a request that is still under way. */
+  private readonly busy = new Set<string>();
+  private old: Work[] = [];
+  private drainingOld: Promise<void> | undefined;
+  private readonly conflicts = new Set<string>();
+  private stateAt: number | undefined;
+  private filesAt: number | undefined;
+  private markedAt = -Infinity;
+  private problem: string | undefined;
+  private stopped = false;
+  private readonly timers = new Set<NodeJS.Timeout>();
+
+  constructor(private readonly deps: SyncDeps) {
+    this.every = { ...DEFAULT_INTERVALS, ...deps.intervals };
+    this.now = deps.now ?? Date.now;
+    this.stateAt = deps.markedAt;
+    const both = ({ name, state, ...spec }: SyncTree): Both => ({
+      tree: { name, ...(state === undefined ? {} : { state }), ...spec },
+      // The other machine is told where to look, not what for.
+      spec: state === undefined ? spec : { ...spec, small: true },
+      agreed: new Agreed(join(deps.dir, `${name}.jsonl`)),
+      here: new Map(),
+      there: new Map(),
+      todo: new Set(),
+      whole: new Set(),
+      failed: new Map(),
+      lookedAt: -Infinity,
+    });
+    this.state = deps.trees.filter((t) => t.state !== undefined).map(both);
+    this.files = deps.trees.filter((t) => t.state === undefined).map(both);
+  }
+
+  start(): void {
+    this.repeat(this.every.stateMs, () => this.statePasses.run(() => this.statePass()));
+    this.repeat(this.every.filesMs, () => this.filePasses.run(() => this.filePass()));
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    await Promise.allSettled([...this.state, ...this.files].map(({ agreed }) => agreed.save()));
+  }
+
+  /** One round now, not relying on file-system events. True when nothing recent is left to do. */
+  async round(): Promise<boolean> {
+    const [state, files] = await Promise.all([this.statePasses.run(() => this.statePass(true)), this.filePasses.run(() => this.filePass(true))]);
+    return state && files;
+  }
+
+  // ---- changing over (service.ts) ----------------------------------------
+
+  /** Everything recent the other machine has. Rejects unless complete. */
+  async fetch(): Promise<void> {
+    await Promise.all([
+      this.statePasses.run(() => this.complete(() => this.statePass(true))),
+      this.filePasses.run(() => this.complete(() => this.filePass(true, 'pull'))),
+    ]);
+  }
+
+  /** The other way round. */
+  async deliver(): Promise<void> {
+    await Promise.all([
+      this.statePasses.run(() => this.complete(() => this.statePass(true))),
+      this.filePasses.run(() => this.complete(() => this.filePass(true, 'push'))),
+    ]);
+  }
+
+  /** When the bridge's state was last the same on both machines. */
+  completeAt(): number | undefined {
+    return this.stateAt;
+  }
+
+  takeConflicts(): string[] {
+    const paths = [...this.conflicts];
+    this.conflicts.clear();
+    return paths;
+  }
+
+  status(): SyncStatus {
+    const outstanding = this.files.reduce((sum, { todo }) => sum + todo.size, 0);
+    return {
+      ...(this.stateAt === undefined ? {} : { stateAt: this.stateAt }),
+      ...(this.filesAt === undefined ? {} : { filesAt: this.filesAt }),
+      outstanding,
+      old: this.old.length,
+      stuck: this.files.flatMap((both) => [...both.failed.keys()].filter((path) => this.isStuck(both, path)).map((path) => join(both.tree.path, path))),
+      ...(this.problem ? { problem: this.problem } : {}),
+    };
+  }
+
+  // ---- state -------------------------------------------------------------
+
+  /** True when whatever could go in the direction that counts now has gone there. */
+  private async statePass(full = false): Promise<boolean> {
+    const { here, there, onDuty } = this.deps;
+    const startedAt = this.now();
+    const way: Way = onDuty() ? 'push' : 'pull';
+    const due = this.state.filter((both) => full || startedAt - both.lookedAt >= both.tree.state!);
+    const open = await this.look(due, there, full);
+    for (const { tree, problem, here: ours, there: theirs, agreed } of this.state) {
+      if (problem) throw new Error(`${tree.name}: ${problem}`);
+      if ((way === 'push' ? ours : theirs).size === 0 && agreed.size > 0) throw new Error(`${tree.name}: nothing left ${way === 'push' ? 'here' : 'there'}`);
+    }
+    const copy: Work[] = [];
+    let same = true;
+    for (const work of this.work(this.state, way)) {
+      if (work.step === 'merge') await this.mergeState(work);
+      else if (work.step !== 'wait' && (open || way === 'pull')) copy.push(work);
+      // Pushing, a file of theirs that this machine knows nothing about does not matter.
+      if (work.step === 'merge' || (work.step === 'wait' ? way === 'pull' : !open && way === 'push')) same = false;
+    }
+    if (copy.length > 0) {
+      const rank = ({ path }: Work) => (STATE_ORDER.includes(path) ? STATE_ORDER.indexOf(path) : STATE_ORDER.length);
+      copy.sort((a, b) => rank(a) - rank(b));
+      const [from, to] = way === 'push' ? [here, there] : [there, here];
+      const taken = await to.take(await from.give(copy.map((work) => ({ path: pathOf(work) }))), true);
+      copy.forEach((work, i) => this.settle(work, taken[i]!.entry ?? undefined));
+      this.deps.log('info', 'state-copied', { way, count: copy.length, files: copy.slice(0, 12).map(({ path }) => path) });
+    }
+    await this.save(this.state);
+    if (same) {
+      this.stateAt = startedAt;
+      if (this.now() - this.markedAt >= this.every.markMs) {
+        await this.deps.mark(startedAt, this.filesAt !== undefined);
+        this.markedAt = this.now();
+      }
+    }
+    return open || way === 'pull';
+  }
+
+  private async mergeState(work: Work): Promise<void> {
+    const { here, there } = this.deps;
+    const path = pathOf(work);
+    const [ours, theirs] = await Promise.all([single(await here.give([{ path }])), single(await there.give([{ path }]))]);
+    if (!ours.entry || !theirs.entry) return;
+    const merged = mergeState(basename(path), ours.data.toString('utf8'), theirs.data.toString('utf8'), this.stateAt ?? 0);
+    this.deps.log('info', 'state-merged', { path, added: merged !== undefined });
+    await this.put(join(TRASH, datedName(path)), ours.data, ours.entry);
+    // With what only we knew it is newer than theirs, and goes there once this machine is on duty.
+    const [taken] = await this.put(path, merged === undefined ? theirs.data : Buffer.from(merged), theirs.entry, merged === undefined ? undefined : this.now());
+    work.both.here.set(work.path, taken!.entry!);
+    work.both.agreed.set(work.path, theirs.entry);
+  }
+
+  // ---- files -------------------------------------------------------------
+
+  /** True when nothing recent is outstanding. `only`: leave what goes the other way for later. */
+  private async filePass(full = false, only?: 'push' | 'pull'): Promise<boolean> {
+    const there = this.deps.thereForFiles ?? this.deps.there;
+    const startedAt = this.now();
+    const open = await this.look(this.files, there, full);
+    const readable = this.files.filter(({ problem }) => !problem);
+    for (const both of readable) this.distrust(both);
+    const recent: Work[] = [];
+    const old: Work[] = [];
+    let waiting = 0;
+    for (const work of this.work(readable, 'both')) {
+      if (this.isStuck(work.both, work.path)) continue;
+      if (this.busy.has(pathOf(work))) waiting++;
+      else if (!open && (work.step === 'push' || work.step === 'drop-there')) waiting++;
+      else (this.isOld(work) ? old : recent).push(work);
+    }
+    await this.save(this.files);
+    this.old = newestFirst(old);
+    let failed = 0;
+    const run = async (batch: Work[]) => (failed += await this.carryOut(batch));
+    for (const work of recent.filter(({ step }) => step === 'merge')) await run([work]);
+    // A merge may have turned one into a copy.
+    const wanted = newestFirst(recent.map((work) => this.again(work)).filter((work) => work !== undefined));
+    const copies = (steps: readonly Step[]) => batches(wanted.filter(({ step }) => steps.includes(step)));
+    await Promise.all([
+      only === 'push' ? undefined : inTurn(copies(['pull', 'drop-here']), run),
+      only === 'pull' ? undefined : inTurn(copies(['push', 'drop-there']), run),
+    ]);
+    await this.save(this.files);
+    if (!only) this.drainOld();
+    if (failed > 0 || readable.length < this.files.length || (only !== 'pull' && waiting > 0)) return false;
+    if (!only) this.filesAt = startedAt;
+    return true;
+  }
+
+  /** A side that has nothing left, or suddenly lacks a good part, lost its files rather than deleted them: give them back. */
+  private distrust(both: Both): void {
+    const { agreed, here, there, todo } = both;
+    if (agreed.size === 0) return;
+    const gone = (side: Map<string, Entry>, other: Map<string, Entry>): string[] =>
+      [...todo].filter((path) => !side.has(path) && agreed.get(path) && sameEntry(other.get(path), agreed.get(path)));
+    const lost = there.size === 0 || here.size === 0 ? [...agreed.paths()] : gone(there, here);
+    if (there.size > 0 && here.size > 0 && lost.length <= Math.max(MANY, agreed.size / 20)) return;
+    this.deps.log('warn', 'files-lost', { tree: both.tree.name, where: here.size === 0 ? 'here' : 'there', count: lost.length });
+    for (const path of lost) {
+      agreed.set(path, undefined);
+      todo.add(path);
+    }
+  }
+
+  /** What is big or old waits for a quiet moment, one batch at a time with a pause after it as long as it took. */
+  private drainOld(): void {
+    this.drainingOld ??= (async () => {
+      while (!this.stopped && this.old.length > 0) {
+        const next = this.old.map((work) => this.again(work)).filter((work) => work !== undefined);
+        const [batch] = batches(next);
+        if (!batch) return;
+        this.old = next.slice(batch.length);
+        const startedAt = performance.now();
+        await this.carryOut(batch);
+        await this.save(this.files);
+        await this.pause(Math.min(performance.now() - startedAt, 30_000));
+      }
+    })()
+      .catch((err: unknown) => this.deps.log('warn', 'old-files-failed', { err: String(err) }))
+      .finally(() => (this.drainingOld = undefined));
+  }
+
+  private isOld({ both, path, step }: Work): boolean {
+    if (step === 'drop-here' || step === 'drop-there') return false;
+    const [here, there] = [both.here.get(path), both.there.get(path)];
+    const changedAt = Math.max(here?.[1] ?? 0, there?.[1] ?? 0);
+    const links = (here && isLink(here)) || (there && isLink(there));
+    return !links && (this.now() - changedAt > RECENT_MS || Math.abs((here?.[0] ?? 0) - (there?.[0] ?? 0)) > BIG);
+  }
+
+  /** The same file looked at once more; `undefined`: nothing to do any more. */
+  private again({ both, path }: Work): Work | undefined {
+    if (this.busy.has(join(both.tree.path, path)) || this.isStuck(both, path)) return undefined;
+    const step = decide(both.here.get(path), both.there.get(path), both.agreed.get(path), 'both');
+    return step === 'same' || step === 'wait' ? undefined : { both, path, step };
+  }
+
+  /** All of one step. Returns how many did not work out; rejects when the other side is out of reach. */
+  private async carryOut(batch: Work[]): Promise<number> {
+    const paths = batch.map(pathOf);
+    for (const path of paths) this.busy.add(path);
+    try {
+      return await this.carryOutOne(batch, paths);
+    } catch (err) {
+      // Changed or taken into use just now: looked at again next time.
+      if (err instanceof RefusedError) return batch.length;
+      throw err;
+    } finally {
+      for (const path of paths) this.busy.delete(path);
+    }
+  }
+
+  private async carryOutOne(batch: Work[], paths: string[]): Promise<number> {
+    const { here, there: direct, thereForFiles: there = direct } = this.deps;
+    switch (batch[0]!.step) {
+      case 'push':
+        return this.copy(batch, here, there, 'push');
+      case 'pull':
+        return this.copy(batch, there, here, 'pull');
+      case 'drop-there':
+      case 'drop-here':
+        await (batch[0]!.step === 'drop-here' ? here : there).discard(paths);
+        for (const work of batch) this.settle(work, undefined);
+        return 0;
+      case 'merge':
+        for (const work of batch) await this.merge(work, here, there);
+        return 0;
+      default:
+        return 0;
+    }
+  }
+
+  private async copy(batch: Work[], from: SyncSide, to: SyncSide, way: 'push' | 'pull'): Promise<number> {
+    const wanted = batch.map((work) => {
+      const { both, path } = work;
+      const old = (way === 'push' ? both.there : both.here).get(path);
+      const adds = old && old[0] > 0 && GROWS.test(path) && !both.whole.has(path);
+      return { path: pathOf(work), ...(adds ? { from: old[0] } : {}) };
+    });
+    const taken = await to.take(await from.give(wanted));
+    let failed = 0;
+    batch.forEach((work, i) => {
+      const { entry, problem } = taken[i] ?? ({ problem: 'missing' } as Partial<Taken>);
+      if (!problem && entry) {
+        work.both.whole.delete(work.path);
+        this.settle(work, entry);
+        return;
+      }
+      failed++;
+      if (problem === 'changed' && wanted[i]!.from !== undefined) work.both.whole.add(work.path);
+      else if (problem !== 'changed' && problem !== 'in-use') this.noteFailure(work, way, problem);
+    });
+    return failed;
+  }
+
+  private noteFailure({ both, path }: Work, way: 'push' | 'pull', problem: string | undefined): void {
+    const [here, there] = [both.here.get(path), both.there.get(path)];
+    const before = both.failed.get(path);
+    const times = before && sameEntry(before.here, here) && sameEntry(before.there, there) ? before.times + 1 : 1;
+    both.failed.set(path, { here, there, times });
+    if (times === TRIES) this.deps.log('warn', 'copy-failed', { path: join(both.tree.path, path), way, problem });
+  }
+
+  private isStuck(both: Both, path: string): boolean {
+    const failure = both.failed.get(path);
+    return failure !== undefined && failure.times >= TRIES && sameEntry(failure.here, both.here.get(path)) && sameEntry(failure.there, both.there.get(path));
+  }
+
+  /** Changed on both sides. Leaves behind a file that only one side has to be given. */
+  private async merge(work: Work, here: SyncSide, there: SyncSide): Promise<void> {
+    const { both, path } = work;
+    const full = pathOf(work);
+    const [ours, theirs] = [both.here.get(path)!, both.there.get(path)!];
+    const files = !isLink(ours) && !isLink(theirs);
+    /** As if only the other one had been changed. */
+    const takeTheirs = () => both.agreed.set(path, ours);
+    const takeOurs = () => both.agreed.set(path, theirs);
+    if (files && ours[0] === theirs[0] && (await sameContent(here, there, full))) {
+      await here.touch(full, theirs);
+      this.settle(work, theirs);
+      return;
+    }
+    if (files && GROWS.test(path) && (await sameContent(here, there, full, Math.min(ours[0], theirs[0])))) {
+      if (ours[0] > theirs[0]) takeOurs();
+      else takeTheirs();
+      return;
+    }
+    // Never the same before: this machine's word counts.
+    const oursWins = !both.agreed.get(path) || (ours[1] >= theirs[1] && !isLink(theirs));
+    if (files) {
+      const [mine, other] = await Promise.all([single(await here.give([{ path: full }])), single(await there.give([{ path: full }]))]);
+      if (!mine.entry || !other.entry) return;
+      if (basename(path) === 'MEMORY.md') {
+        const text = mergeLines(mine.data.toString('utf8'), other.data.toString('utf8'));
+        const [taken] = await this.put(full, Buffer.from(text), ours, this.now());
+        both.here.set(path, taken!.entry!);
+        takeOurs();
+        return;
+      }
+      await this.put(join(CONFLICTS, datedName(full)), oursWins ? other.data : mine.data, oursWins ? other.entry : mine.entry);
+      if (GROWS.test(path)) both.whole.add(path);
+      // The last lines of a cut-off conversation (above) are kept, but nothing anyone has to look at.
+      else if (both.agreed.get(path)) this.conflicts.add(`~/${full}`);
+    }
+    this.deps.log('info', 'changed-on-both', { path: full, kept: oursWins ? 'here' : 'there' });
+    if (oursWins) takeOurs();
+    else takeTheirs();
+  }
+
+  // ---- both kinds --------------------------------------------------------
+
+  /** Asks both sides what is new. Returns whether the other one lets its files be changed. */
+  private async look(trees: Both[], there: SyncSide, full: boolean): Promise<boolean> {
+    const ask = (since: (both: Both) => string | undefined) =>
+      trees.map((both) => ({ spec: both.spec, ...(since(both) ? { since: since(both) } : {}), ...(full ? { full } : {}) }));
+    const lookedAt = this.now();
+    const [ours, theirs] = await Promise.all([this.deps.here.look(ask((b) => b.sinceHere)), there.look(ask((b) => b.sinceThere))]);
+    trees.forEach((both, i) => {
+      const [mine, other] = [ours.trees[i]!, theirs.trees[i]!];
+      const problem = 'error' in mine ? `here: ${mine.error}` : 'error' in other ? `there: ${other.error}` : undefined;
+      if (problem && problem !== both.problem) this.deps.log('warn', 'tree-unreadable', { tree: both.tree.name, problem });
+      both.problem = problem;
+      if (problem) return;
+      both.lookedAt = lookedAt;
+      const first = both.sinceHere === undefined || both.sinceThere === undefined;
+      both.sinceHere = apply(mine as Changes, both.here, both.todo);
+      both.sinceThere = apply(other as Changes, both.there, both.todo);
+      // Gone from both since the journal was written.
+      if (first) for (const path of both.agreed.paths()) if (!both.here.has(path) && !both.there.has(path)) both.todo.add(path);
+    });
+    return theirs.open;
+  }
+
+  /** What is different, settling on the way what is not. */
+  private *work(trees: Both[], way: Way): Generator<Work> {
+    for (const both of trees) {
+      for (const path of both.todo) {
+        const step = decide(both.here.get(path), both.there.get(path), both.agreed.get(path), way);
+        if (step === 'same') {
+          both.agreed.set(path, both.here.get(path));
+          both.todo.delete(path);
+        } else yield { both, path, step };
+      }
+    }
+  }
+
+  /** Both sides have `entry` now. Anything that happened to the file since shows at the next look. */
+  private settle({ both, path }: Work, entry: Entry | undefined): void {
+    for (const side of [both.here, both.there]) {
+      if (entry) side.set(path, entry);
+      else side.delete(path);
+    }
+    both.agreed.set(path, entry);
+    both.todo.delete(path);
+    both.failed.delete(path);
+  }
+
+  private put(path: string, data: Buffer, like: Entry, at?: number): Promise<Taken[]> {
+    const entry: Entry = [data.length, at ?? like[1], like[2]];
+    return this.deps.here.take(
+      pack(
+        (async function* () {
+          yield { path, entry, body: Readable.from([data]) as AsyncIterable<Buffer> };
+        })(),
+      ),
+      true,
+    );
+  }
+
+  private async save(trees: Both[]): Promise<void> {
+    for (const { agreed } of trees) await agreed.save();
+  }
+
+  /** A file that changed just while it was copied is no reason to give up. */
+  private async complete(pass: () => Promise<boolean>): Promise<void> {
+    for (let i = 0; i < 5; i++) if (await pass()) return;
+    throw new Error('could not copy everything');
+  }
+
+  private repeat(everyMs: number, pass: () => Promise<boolean>): void {
+    const next = (ms: number) => {
+      if (this.stopped) return;
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        pass().then(
+          () => {
+            if (this.problem) this.deps.log('info', 'sync-back');
+            this.problem = undefined;
+            next(everyMs);
+          },
+          (err: unknown) => {
+            // Once per outage, not once per try.
+            if (!this.problem) this.deps.log('warn', 'sync-failed', { err: String(err) });
+            this.problem = String(err);
+            next(this.every.retryMs);
+          },
+        );
+      }, ms);
+      this.timers.add(timer);
+    };
+    next(0);
+  }
+
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.timers.delete(timer);
+        resolve();
+      }, ms);
+      this.timers.add(timer);
+    });
+  }
+}
+
+const pathOf = ({ both, path }: Work): string => join(both.tree.path, path);
+
+function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>): string {
+  if (changes.full) {
+    for (const path of side.keys()) {
+      if (path in changes.entries) continue;
+      side.delete(path);
+      todo.add(path);
+    }
+  }
+  for (const [path, entry] of Object.entries(changes.entries)) {
+    if (sameEntry(side.get(path), entry ?? undefined) && side.has(path) === (entry !== null)) continue;
+    if (entry) side.set(path, entry);
+    else side.delete(path);
+    todo.add(path);
+  }
+  return changes.token;
+}
+
+async function sameContent(here: SyncSide, there: SyncSide, path: string, bytes?: number): Promise<boolean> {
+  const [ours, theirs] = await Promise.all([here.hash(path, bytes), there.hash(path, bytes)]);
+  return ours === theirs;
+}
+
+const changedAt = ({ both, path }: Work): number => Math.max(both.here.get(path)?.[1] ?? 0, both.there.get(path)?.[1] ?? 0);
+const newestFirst = (list: Work[]): Work[] =>
+  list
+    .map((work) => ({ work, at: changedAt(work) }))
+    .sort((a, b) => b.at - a.at)
+    .map(({ work }) => work);
+
+/** Neighbours with the same step, up to a size worth one request. */
+function* batches(list: Work[]): Generator<Work[]> {
+  let batch: Work[] = [];
+  let bytes = 0;
+  for (const work of list) {
+    const size = Math.abs((work.both.here.get(work.path)?.[0] ?? 0) - (work.both.there.get(work.path)?.[0] ?? 0));
+    if (batch.length > 0 && (batch[0]!.step !== work.step || batch.length >= BATCH_FILES || bytes + size > BATCH_BYTES)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(work);
+    bytes += size;
+  }
+  if (batch.length > 0) yield batch;
+}
+
+async function inTurn<T>(items: Iterable<T>, run: (item: T) => Promise<unknown>): Promise<void> {
+  for (const item of items) await run(item);
+}
+
+/** One after the other, whatever became of the one before. */
+class Serial {
+  private last: Promise<unknown> = Promise.resolve();
+
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.last.catch(() => {}).then(work);
+    this.last = next;
+    return next;
+  }
+}
