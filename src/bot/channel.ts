@@ -1238,7 +1238,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       // channel, so it has to happen before `channel.disconnect()`. Doing it
       // after stopAll (rather than before) avoids racing a run that was about
       // to deliver its real answer.
-      await activeRuns.stopAll().catch((err: unknown) => {
+      await activeRuns.stopAll(mode === 'handover' || mode === 'lost' ? 'moved' : 'shutdown').catch((err: unknown) => {
         log.fail('disconnect', err, { step: 'stopAll' });
       });
       if (mode === 'lost') {
@@ -3678,14 +3678,14 @@ async function runTakenBatch(
       // Killed from outside (or cut by a shutdown) halfway through a task that
       // keeps a ledger: pick it up again from the ledger, the owner's only.
       const killed = run.runTerminal === 'error' && isKilledExit(run.runError);
-      const shutdown = run.runTerminal === 'interrupted' && handle.stopCause === 'shutdown';
+      const shutdown = run.runTerminal === 'interrupted' && (handle.stopCause === 'shutdown' || handle.stopCause === 'moved');
       // Not when the other machine of a pair took over: it resumes from its own copy.
       if ((shutdown || (ownerRun && handle.ledger && killed)) && onDuty()) {
         if (resumeAttempt > MAX_INTERRUPT_RESUMES) {
           log.warn('auto-resume', 'interrupt-gave-up', { scope, attempts: resumeAttempt - 1 });
         } else {
           const resumeAt = Date.now() + INTERRUPT_RESUME_DELAY_MS;
-          const reason = killed ? 'killed' : deps.leaving?.() === 'handover' ? 'moved' : 'shutdown';
+          const reason = killed ? 'killed' : handle.stopCause === 'moved' ? 'moved' : 'shutdown';
           void autoResumer.schedule({
             scope,
             chatId,

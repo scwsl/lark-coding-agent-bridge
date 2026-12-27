@@ -18,7 +18,7 @@ tries=120
 
 while [ -f "$root/ha-duty" ]; do
   state='' until=0 at=0 machine=''
-  read -r state until at machine < "$root/ha-duty"
+  read -r state until at machine _ < "$root/ha-duty"
   now=$(date +%s)
   if [ "$state" = on ] && [ "$now" -lt "${until:-0}" ]; then
     case "$label" in

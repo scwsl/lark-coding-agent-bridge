@@ -15,7 +15,12 @@ export interface SupplementTarget {
 }
 
 /** Who or what stopped a run — logged on `card final` so the watchdog can tell a wanted stop from a failure. */
-export type StopCause = 'user' | 'recalled' | 'shutdown';
+export type StopCause =
+  | 'user'
+  | 'recalled'
+  | 'shutdown'
+  /** The other machine of a pair is on duty now and goes on with it. */
+  | 'moved';
 
 export interface RunHandle {
   run: AgentRun;
@@ -34,7 +39,7 @@ export interface RunHandle {
   /** Called once, when the agent first announces its ledger. */
   onLedger?: (path: string) => void;
   /** Why the run was stopped, when it was: a person, the message that started
-   * it being recalled, or the bridge shutting down. */
+   * it being recalled, the bridge shutting down, or work moving to the other machine. */
   stopCause?: StopCause;
 }
 
@@ -150,7 +155,7 @@ export class ActiveRuns {
    * stopped. Fires stop() fire-and-forget — the old run's generator exits on
    * its own as the subprocess dies.
    */
-  interrupt(chatId: string, cause: Exclude<StopCause, 'shutdown'> = 'user'): boolean {
+  interrupt(chatId: string, cause: Exclude<StopCause, 'shutdown' | 'moved'> = 'user'): boolean {
     // An idle kept process is stopped too, but quietly: nothing was running.
     const result = this.interruptDetailed(chatId, cause);
     return result.active || result.background;
@@ -159,7 +164,7 @@ export class ActiveRuns {
   /** {@link interrupt}, reporting whether a user turn and/or background work was stopped. */
   interruptDetailed(
     chatId: string,
-    cause: Exclude<StopCause, 'shutdown'> = 'user',
+    cause: Exclude<StopCause, 'shutdown' | 'moved'> = 'user',
   ): { active: boolean; background: boolean } {
     const lingering = this.lingering.get(chatId);
     if (lingering) {
@@ -181,7 +186,7 @@ export class ActiveRuns {
     return { active: true, background };
   }
 
-  async stopAll(): Promise<void> {
+  async stopAll(cause: 'shutdown' | 'moved' = 'shutdown'): Promise<void> {
     const all = [...this.handles.values()];
     const lingering = [...this.lingering.values()].map((l) => l.run);
     this.handles.clear();
@@ -189,7 +194,7 @@ export class ActiveRuns {
     this.lingering.clear();
     for (const h of all) {
       h.interrupted = true;
-      h.stopCause = 'shutdown';
+      h.stopCause = cause;
     }
     await Promise.allSettled([...all.map((h) => h.run.stop()), ...lingering.map((run) => run.stop())]);
   }

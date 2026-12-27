@@ -10,7 +10,7 @@ beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'on-duty-'))));
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const seconds = (offset = 0): number => Math.floor(Date.now() / 1000) + offset;
-const duty = (state: string, until: number, asOf = seconds()) => writeFileSync(join(dir, 'ha-duty'), `${state} ${until} ${asOf} main\n`);
+const duty = (state: string, until: number, asOf = seconds()) => writeFileSync(join(dir, 'ha-duty'), `${state} ${until} ${asOf} main ${asOf}\n`);
 const env = (label = 'com.x.task') => ({ ...process.env, LARK_CHANNEL_HOME: dir, XPC_SERVICE_NAME: label, ON_DUTY_POLL: '0.1' });
 const run = (args: string[], label?: string) => spawnSync(script, args, { encoding: 'utf8', env: env(label), timeout: 20_000 });
 

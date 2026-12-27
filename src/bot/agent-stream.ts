@@ -11,6 +11,7 @@ import { runningToolLabel } from '../card/run-activity';
 import { findLedger } from './task-ledger';
 import { log, reportMetric } from '../core/logger';
 import type { RunHandle } from '../runtime/active-runs';
+import { dutyState } from '../runtime/duty';
 
 
 /** At most one `subagent-activity` log line per run this often. */
@@ -162,12 +163,14 @@ export async function processAgentStream(
   if (state.terminal === 'interrupted' && handle.stopCause === 'recalled') {
     state = { ...state, interruptReason: 'recalled' };
   }
+  // Losing duty kills the agent outright, before anyone gets to write down why.
+  const stopCause = handle.stopCause ?? (dutyState() === 'off' ? 'moved' : undefined);
   log.info('card', 'final', {
     scope,
     terminal: state.terminal,
     interrupted: handle.interrupted,
     // Who stopped it — the bridge watchdog leaves a person's own stop alone.
-    ...(handle.stopCause ? { stopCause: handle.stopCause } : {}),
+    ...(stopCause ? { stopCause } : {}),
   });
   reportMetric('run_e2e_ms', Date.now() - runStart, { terminal: state.terminal });
   await flush(state);

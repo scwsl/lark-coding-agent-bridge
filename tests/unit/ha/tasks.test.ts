@@ -209,8 +209,8 @@ describe('ha-duty', () => {
     const file = new DutyFile(dir, 'main', () => 90_000);
     const read = () => readFileSync(join(dir, 'ha-duty'), 'utf8').trim().split(' ');
     file.tick();
-    const [on, until, asOf, machine] = read();
-    expect([on, machine]).toEqual(['on', 'main']);
+    const [on, until, asOf, machine, since] = read();
+    expect([on, machine, since]).toEqual(['on', 'main', asOf]);
     expect(Number(until) - Number(asOf)).toBeGreaterThanOrEqual(89);
     state = 'suspended';
     file.tick();
@@ -223,6 +223,8 @@ describe('ha-duty', () => {
     file.tick();
     expect(read()[0]).toBe('wait');
     release();
+    file.tick();
+    expect(Number(read()[4])).toBeGreaterThanOrEqual(Number(since));
     removeDutyFile(dir);
     expect(existsSync(join(dir, 'ha-duty'))).toBe(false);
     removeDutyFile(dir);
