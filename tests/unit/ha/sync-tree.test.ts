@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -114,6 +114,27 @@ describe('Tree', () => {
     expect(paths(await tree({ path: 'none', small: true }).changes())).toEqual([]);
     put('file');
     await expect(tree({ path: 'file', small: true }).changes()).rejects.toThrow(/ENOTDIR/);
+  });
+
+  it('goes on without a directory below that it may not read, and names it instead of calling its files gone', async () => {
+    put('t/a');
+    put('t/closed/deep/b');
+    const t = tree({ path: 't', small: true });
+    const { token } = await t.changes();
+    chmodSync(join(home, 't/closed'), 0o000);
+    try {
+      put('t/new');
+      expect(await t.changes(token)).toMatchObject({ entries: { new: expect.anything() }, unread: ['closed'] });
+      // Asked by someone who has seen nothing yet: what was there before still counts.
+      expect(paths(await t.changes())).toEqual(['a', 'closed/deep/b', 'new']);
+      expect(await tree({ path: 't', small: true }).changes()).toMatchObject({ unread: ['closed'] });
+    } finally {
+      chmodSync(join(home, 't/closed'), 0o700);
+    }
+    rmSync(join(home, 't/closed/deep/b'));
+    const after = await t.changes(token);
+    expect(after.unread).toBeUndefined();
+    expect(after.entries['closed/deep/b']).toBeNull();
   });
 
   it('reads back the time it was told to set, whatever the fraction', async () => {

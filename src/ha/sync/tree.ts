@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readdir, readlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { log } from '../../core/logger';
 
 /** A file: size, mtime in milliseconds, permission bits. A symlink: -1, 0, target. */
@@ -10,6 +10,10 @@ export type Entry = readonly [size: number, mtimeMs: number, modeOrTarget: numbe
 export const isLink = (entry: Entry): boolean => entry[0] < 0;
 export const sameEntry = (a: Entry | undefined, b: Entry | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
+export const isBelow = (path: string, dirs: Iterable<string>): boolean => {
+  for (const dir of dirs) if (path.startsWith(`${dir}/`)) return true;
+  return false;
+};
 
 export interface TreeSpec {
   /** Directory, relative to the home directory: the same place on both machines. */
@@ -28,6 +32,8 @@ export interface Changes {
   full: boolean;
   /** `null`: gone. */
   entries: Record<string, Entry | null>;
+  /** Directories this process may not read: what is missing below them is not gone. */
+  unread?: string[];
 }
 
 /** Leftovers of atomic writes and files that mean something to one machine only. */
@@ -73,6 +79,7 @@ export class Tree {
   private readonly known = new Map<string, { entry: Entry | null; at: number }>();
   private revision = 0;
   private dirty = new Set<string>();
+  private readonly unread = new Set<string>();
   private fullAt: number | undefined;
   private watcher: FSWatcher | undefined;
   private queue: Promise<unknown> = Promise.resolve();
@@ -120,17 +127,20 @@ export class Tree {
     const from = id === this.id ? Number(revision) : -1;
     const entries: Changes['entries'] = {};
     for (const [path, { entry, at }] of this.known) if (at > from && (entry || from >= 0)) entries[path] = entry;
-    return { token: `${this.id}:${this.revision}`, full: from < 0, entries };
+    const unread = [...this.unread].sort();
+    return { token: `${this.id}:${this.revision}`, full: from < 0, entries, ...(unread.length > 0 ? { unread } : {}) };
   }
 
   private async refresh(full: boolean): Promise<void> {
     if (!this.spec.small) this.watch();
     if (full || !this.watcher || this.fullAt === undefined || performance.now() - this.fullAt > FULL_EVERY_MS) {
       this.dirty = new Set();
+      this.fullAt = undefined;
+      this.unread.clear();
       const startedAt = performance.now();
       const found = new Map<string, Entry>();
       await this.walk('', found);
-      for (const [path, { entry }] of this.known) if (entry && !found.has(path)) this.set(path, null);
+      for (const [path, { entry }] of this.known) if (entry && !found.has(path) && !isBelow(path, this.unread)) this.set(path, null);
       for (const [path, entry] of found) this.set(path, entry);
       this.fullAt = startedAt;
       return;
@@ -166,7 +176,13 @@ export class Tree {
 
   /** One path said to have changed. */
   private async look(path: string): Promise<void> {
-    const stat = await lstatOrGone(join(this.root, path));
+    let stat;
+    try {
+      stat = await lstatOrGone(join(this.root, path));
+    } catch (err) {
+      return this.leaveOut(dirname(path), err);
+    }
+    for (const dir of this.unread) if (dir === path || dir.startsWith(`${path}/`)) this.unread.delete(dir);
     if (stat?.isDirectory()) {
       const found = new Map<string, Entry>();
       await this.walk(path, found);
@@ -181,8 +197,15 @@ export class Tree {
 
   private dropBelow(dir: string, except?: ReadonlyMap<string, Entry>): void {
     for (const [path, { entry }] of this.known) {
-      if (entry && path.startsWith(`${dir}/`) && !except?.has(path)) this.set(path, null);
+      if (entry && path.startsWith(`${dir}/`) && !except?.has(path) && !isBelow(path, this.unread)) this.set(path, null);
     }
+  }
+
+  /** Not allowed to look in there: the rest goes on without it. About the root there is nothing to say then. */
+  private leaveOut(dir: string, err: unknown): void {
+    const { code } = err as NodeJS.ErrnoException;
+    if (!dir || dir === '.' || (code !== 'EACCES' && code !== 'EPERM')) throw err;
+    this.unread.add(dir);
   }
 
   private set(path: string, entry: Entry | null | undefined): void {
@@ -198,7 +221,7 @@ export class Tree {
     } catch (err) {
       // Never there, or removed since its parent was read.
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
+      return this.leaveOut(dir, err);
     }
     const files: string[] = [];
     for (const item of items) {
@@ -217,7 +240,7 @@ export class Tree {
           const entry = stat && (await entryOf(abs, stat));
           if (entry) into.set(path, entry);
         }),
-      );
+      ).catch((err: unknown) => this.leaveOut(dir, err));
     }
   }
 }

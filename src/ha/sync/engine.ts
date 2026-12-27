@@ -1,9 +1,10 @@
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { AnsweredError } from '../peer-link';
 import { Agreed } from './agreed';
 import { decide, mergeLines, mergeState, type Step, type Way } from './decide';
 import { datedName, RefusedError, TRASH, type SyncSide, type Taken } from './side';
-import { isLink, sameEntry, type Changes, type Entry, type TreeSpec } from './tree';
+import { isBelow, isLink, sameEntry, type Changes, type Entry, type TreeSpec } from './tree';
 import { pack, single } from './wire';
 
 export interface SyncTree extends TreeSpec {
@@ -29,9 +30,11 @@ export interface SyncIntervals {
   retryMs: number;
   /** `mark` is called this often while all is well. */
   markMs: number;
+  /** Files may hold up changing over this long; nobody is on duty meanwhile. */
+  changeOverMs: number;
 }
 
-const DEFAULT_INTERVALS: SyncIntervals = { stateMs: 1_000, filesMs: 5_000, retryMs: 10_000, markMs: 15_000 };
+const DEFAULT_INTERVALS: SyncIntervals = { stateMs: 1_000, filesMs: 5_000, retryMs: 10_000, markMs: 15_000, changeOverMs: 20_000 };
 
 /** Older than this, or bigger than {@link BIG}: sent when there is nothing better to do. */
 const RECENT_MS = 2 * 24 * 3_600_000;
@@ -87,6 +90,8 @@ interface Both {
   lookedAt: number;
   /** Why it could not be read last time. */
   problem?: string;
+  /** Directories below it that one side may not read: left alone on both. */
+  unread: string[];
 }
 
 interface Work {
@@ -111,6 +116,8 @@ export interface SyncStatus {
   old: number;
   /** Of these: given up on until they change. */
   stuck: string[];
+  /** Directories that one of the machines may not read; what is below them stays where it is. */
+  unread?: string[];
   problem?: string;
 }
 
@@ -131,6 +138,8 @@ export class SyncEngine {
   private readonly filePasses = new Serial();
   /** Being copied by a request that is still under way. */
   private readonly busy = new Set<string>();
+  /** What files are being copied through. */
+  private readonly underWay = new Set<Readable>();
   private old: Work[] = [];
   private drainingOld: Promise<void> | undefined;
   private readonly conflicts = new Set<string>();
@@ -157,6 +166,7 @@ export class SyncEngine {
       whole: new Set(),
       failed: new Map(),
       lookedAt: -Infinity,
+      unread: [],
     });
     this.state = deps.trees.filter((t) => t.state !== undefined).map(both);
     this.files = deps.trees.filter((t) => t.state === undefined).map(both);
@@ -181,20 +191,38 @@ export class SyncEngine {
 
   // ---- changing over (service.ts) ----------------------------------------
 
-  /** Everything recent the other machine has. Rejects unless complete. */
-  async fetch(): Promise<void> {
-    await Promise.all([
-      this.statePasses.run(() => this.complete(() => this.statePass(true))),
-      this.filePasses.run(() => this.complete(() => this.filePass(true, 'pull'))),
-    ]);
+  /**
+   * Everything recent the other machine has. Rejects when that is out of
+   * reach or the state is not complete. Single files that cannot be copied
+   * are left behind: they must not keep a machine from its duty.
+   */
+  fetch(): Promise<void> {
+    return this.changeOver('pull');
   }
 
   /** The other way round. */
-  async deliver(): Promise<void> {
-    await Promise.all([
-      this.statePasses.run(() => this.complete(() => this.statePass(true))),
-      this.filePasses.run(() => this.complete(() => this.filePass(true, 'push'))),
-    ]);
+  deliver(): Promise<void> {
+    return this.changeOver('push');
+  }
+
+  private async changeOver(way: 'push' | 'pull'): Promise<void> {
+    // Over a slow line a single big file takes minutes. It has to start again afterwards.
+    for (const stream of this.underWay) stream.destroy(new Error('interrupted: changing over'));
+    const state = this.statePasses.run(async () => {
+      if (!(await severalTimes(() => this.statePass(true)))) throw new Error('could not copy the whole state');
+    });
+    const files = this.filePasses.run(() => severalTimes((first) => this.filePass(first, way)));
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<false>((resolve) => (timer = setTimeout(resolve, this.every.changeOverMs, false)));
+    try {
+      const [complete] = await Promise.all([Promise.race([files, late]), state]);
+      if (complete) return;
+      const { outstanding, stuck, unread } = this.status();
+      this.deps.log('warn', 'files-left-behind', { way, outstanding, stuck: stuck.slice(0, 12), ...(unread ? { unread } : {}) });
+    } finally {
+      clearTimeout(timer);
+      files.catch(() => {});
+    }
   }
 
   /** When the bridge's state was last the same on both machines. */
@@ -211,6 +239,7 @@ export class SyncEngine {
   status(): SyncStatus {
     const count = (what: (both: Both) => number): number => this.files.reduce((sum, both) => sum + what(both), 0);
     const tooBig = count((both) => [...both.todo].filter((path) => isTooBig(both, path)).length);
+    const unread = this.files.flatMap((both) => both.unread.map((dir) => join(both.tree.path, dir)));
     return {
       ...(this.stateAt === undefined ? {} : { stateAt: this.stateAt }),
       ...(this.filesAt === undefined ? {} : { filesAt: this.filesAt }),
@@ -219,6 +248,7 @@ export class SyncEngine {
       tooBig,
       old: this.old.length,
       stuck: this.files.flatMap((both) => [...both.failed.keys()].filter((path) => this.isStuck(both, path)).map((path) => join(both.tree.path, path))),
+      ...(unread.length > 0 ? { unread } : {}),
       ...(this.problem ? { problem: this.problem } : {}),
     };
   }
@@ -250,7 +280,8 @@ export class SyncEngine {
       const [from, to] = way === 'push' ? [here, there] : [there, here];
       const taken = await transfer(from, to, copy.map((work) => ({ path: pathOf(work) })), true);
       copy.forEach((work, i) => this.settle(work, taken[i]!.entry ?? undefined));
-      this.deps.log('info', 'state-copied', { way, count: copy.length, files: copy.slice(0, 12).map(({ path }) => path) });
+      // While duty stays where it is there is something every second or two.
+      if (full && way === 'pull') this.deps.log('info', 'state-copied', { count: copy.length, files: copy.slice(0, 12).map(({ path }) => path) });
     }
     await this.save(this.state);
     if (same) {
@@ -301,7 +332,11 @@ export class SyncEngine {
     const run = async (batch: Work[]) => (failed += await this.carryOut(batch));
     for (const work of recent.filter(({ step }) => step === 'merge')) await run([work]);
     // A merge may have turned one into a copy.
-    const wanted = inOrder(recent.map((work) => this.again(work)).filter((work) => work !== undefined));
+    const wanted = inOrder(
+      recent.map((work) => this.again(work)).filter((work) => work !== undefined),
+      // Little time, and what a conversation goes on with is small.
+      only ? (work) => -added(work) : changedAt,
+    );
     const copies = (steps: readonly Step[]) => batches(wanted.filter(({ step }) => steps.includes(step)));
     await Promise.all([
       only === 'push' ? undefined : inTurn(copies(['pull', 'drop-here']), run),
@@ -309,8 +344,9 @@ export class SyncEngine {
     ]);
     await this.save(this.files);
     if (!only) this.drainOld();
-    if (failed > 0 || readable.length < this.files.length) return false;
+    // But for files that did not work out, which are known by name (`status`).
     if (only !== 'push') this.fetchedAt = startedAt;
+    if (failed > 0 || readable.length < this.files.length) return false;
     if (only !== 'pull' && waiting > 0) return false;
     if (!only) this.filesAt = startedAt;
     return true;
@@ -318,11 +354,11 @@ export class SyncEngine {
 
   /** A side that has nothing left, or suddenly lacks a good part, lost its files rather than deleted them: give them back. */
   private distrust(both: Both): void {
-    const { agreed, here, there, todo } = both;
+    const { agreed, here, there, todo, unread } = both;
     if (agreed.size === 0) return;
     const gone = (side: Map<string, Entry>, other: Map<string, Entry>): string[] =>
       [...todo].filter((path) => !side.has(path) && agreed.get(path) && sameEntry(other.get(path), agreed.get(path)));
-    const lost = there.size === 0 || here.size === 0 ? [...agreed.paths()] : gone(there, here);
+    const lost = (there.size === 0 || here.size === 0 ? [...agreed.paths()] : gone(there, here)).filter((path) => !isBelow(path, unread));
     if (there.size > 0 && here.size > 0 && lost.length <= Math.max(MANY, agreed.size / 20)) return;
     this.deps.log('warn', 'files-lost', { tree: both.tree.name, where: here.size === 0 ? 'here' : 'there', count: lost.length });
     for (const path of lost) {
@@ -355,7 +391,7 @@ export class SyncEngine {
     const changedAt = Math.max(here?.[1] ?? 0, there?.[1] ?? 0);
     const links = (here && isLink(here)) || (there && isLink(there));
     const aged = !both.tree.vital && this.now() - changedAt > RECENT_MS;
-    return !links && (aged || Math.abs((here?.[0] ?? 0) - (there?.[0] ?? 0)) > BIG);
+    return !links && (aged || added({ both, path, step }) > BIG);
   }
 
   /** The same file looked at once more; `undefined`: nothing to do any more. */
@@ -374,19 +410,27 @@ export class SyncEngine {
     } catch (err) {
       // Changed or taken into use just now: looked at again next time.
       if (err instanceof RefusedError) return batch.length;
-      throw err;
+      if (!isAboutFiles(err)) throw err;
+      if (batch.length === 1) {
+        this.noteFailure(batch[0]!, String(err));
+        return 1;
+      }
     } finally {
       for (const path of paths) this.busy.delete(path);
     }
+    // One of them is the reason, and the others are not to wait for it.
+    let failed = 0;
+    for (const work of batch) failed += await this.carryOut([work]);
+    return failed;
   }
 
   private async carryOutOne(batch: Work[], paths: string[]): Promise<number> {
     const { here, there: direct, thereForFiles: there = direct } = this.deps;
     switch (batch[0]!.step) {
       case 'push':
-        return this.copy(batch, here, there, 'push');
+        return this.copy(batch, here, there);
       case 'pull':
-        return this.copy(batch, there, here, 'pull');
+        return this.copy(batch, there, here);
       case 'drop-there':
       case 'drop-here':
         await (batch[0]!.step === 'drop-here' ? here : there).discard(paths);
@@ -400,14 +444,14 @@ export class SyncEngine {
     }
   }
 
-  private async copy(batch: Work[], from: SyncSide, to: SyncSide, way: 'push' | 'pull'): Promise<number> {
+  private async copy(batch: Work[], from: SyncSide, to: SyncSide): Promise<number> {
     const wanted = batch.map((work) => {
-      const { both, path } = work;
-      const old = (way === 'push' ? both.there : both.here).get(path);
+      const { both, path, step } = work;
+      const old = (step === 'push' ? both.there : both.here).get(path);
       const adds = old && old[0] > 0 && GROWS.test(path) && !both.whole.has(path);
       return { path: pathOf(work), ...(adds ? { from: old[0] } : {}) };
     });
-    const taken = await transfer(from, to, wanted);
+    const taken = await transfer(from, to, wanted, false, this.underWay);
     let failed = 0;
     batch.forEach((work, i) => {
       const { entry, problem } = taken[i] ?? ({ problem: 'missing' } as Partial<Taken>);
@@ -418,17 +462,17 @@ export class SyncEngine {
       }
       failed++;
       if (problem === 'changed' && wanted[i]!.from !== undefined) work.both.whole.add(work.path);
-      else if (problem !== 'changed' && problem !== 'in-use') this.noteFailure(work, way, problem);
+      else if (problem !== 'changed' && problem !== 'in-use') this.noteFailure(work, problem);
     });
     return failed;
   }
 
-  private noteFailure({ both, path }: Work, way: 'push' | 'pull', problem: string | undefined): void {
+  private noteFailure({ both, path, step }: Work, problem: string | undefined): void {
     const [here, there] = [both.here.get(path), both.there.get(path)];
     const before = both.failed.get(path);
     const times = before && sameEntry(before.here, here) && sameEntry(before.there, there) ? before.times + 1 : 1;
     both.failed.set(path, { here, there, times });
-    if (times === TRIES) this.deps.log('warn', 'copy-failed', { path: join(both.tree.path, path), way, problem });
+    if (times === TRIES) this.deps.log('warn', 'copy-failed', { path: join(both.tree.path, path), step, problem });
   }
 
   private isStuck(both: Both, path: string): boolean {
@@ -487,7 +531,18 @@ export class SyncEngine {
     const [ours, theirs] = await Promise.all([this.deps.here.look(ask((b) => b.sinceHere)), there.look(ask((b) => b.sinceThere))]);
     trees.forEach((both, i) => {
       const [mine, other] = [ours.trees[i]!, theirs.trees[i]!];
-      const problem = 'error' in mine ? `here: ${mine.error}` : 'error' in other ? `there: ${other.error}` : undefined;
+      const unread = 'error' in mine || 'error' in other ? both.unread : [...new Set([...(mine.unread ?? []), ...(other.unread ?? [])])];
+      if (unread.length > 0 && unread.join() !== both.unread.join()) this.deps.log('warn', 'dirs-unreadable', { tree: both.tree.name, dirs: unread.slice(0, 12) });
+      both.unread = unread;
+      const problem =
+        'error' in mine
+          ? `here: ${mine.error}`
+          : 'error' in other
+            ? `there: ${other.error}`
+            : // State is copied all at once or not at all.
+              both.tree.state !== undefined && unread.length > 0
+              ? `cannot read ${unread.join()}`
+              : undefined;
       if (problem && problem !== both.problem) this.deps.log('warn', 'tree-unreadable', { tree: both.tree.name, problem });
       both.problem = problem;
       if (problem) return;
@@ -505,6 +560,7 @@ export class SyncEngine {
   private *work(trees: Both[], way: Way): Generator<Work> {
     for (const both of trees) {
       for (const path of both.todo) {
+        if (isBelow(path, both.unread)) continue;
         const step = decide(both.here.get(path), both.there.get(path), both.agreed.get(path), way);
         if (step === 'same') {
           both.agreed.set(path, both.here.get(path));
@@ -539,12 +595,6 @@ export class SyncEngine {
 
   private async save(trees: Both[]): Promise<void> {
     for (const { agreed } of trees) await agreed.save();
-  }
-
-  /** A file that changed just while it was copied is no reason to give up. */
-  private async complete(pass: () => Promise<boolean>): Promise<void> {
-    for (let i = 0; i < 5; i++) if (await pass()) return;
-    throw new Error('could not copy everything');
   }
 
   private repeat(everyMs: number, pass: () => Promise<boolean>): void {
@@ -583,6 +633,8 @@ export class SyncEngine {
 }
 
 const pathOf = ({ both, path }: Work): string => join(both.tree.path, path);
+/** The other machine answered, or the disk here did: nothing is wrong with the connection. */
+const isAboutFiles = (err: unknown): boolean => err instanceof AnsweredError || typeof (err as NodeJS.ErrnoException).path === 'string';
 const isTooBig = ({ tree, here, there }: Both, path: string): boolean =>
   tree.max !== undefined && Math.max(here.get(path)?.[0] ?? 0, there.get(path)?.[0] ?? 0) > tree.max;
 
@@ -603,11 +655,19 @@ function apply(changes: Changes, side: Map<string, Entry>, todo: Set<string>): s
   return changes.token;
 }
 
-async function transfer(from: SyncSide, to: SyncSide, wanted: Array<{ path: string; from?: number }>, together?: boolean): Promise<Taken[]> {
+async function transfer(
+  from: SyncSide,
+  to: SyncSide,
+  wanted: Array<{ path: string; from?: number }>,
+  together?: boolean,
+  underWay?: Set<Readable>,
+): Promise<Taken[]> {
   const stream = await from.give(wanted);
+  underWay?.add(stream);
   try {
     return await to.take(stream, together);
   } finally {
+    underWay?.delete(stream);
     // Not read to the end if `to` gave up: the file it was at is still open.
     stream.destroy();
   }
@@ -619,11 +679,13 @@ async function sameContent(here: SyncSide, there: SyncSide, path: string, bytes?
 }
 
 const changedAt = ({ both, path }: Work): number => Math.max(both.here.get(path)?.[1] ?? 0, both.there.get(path)?.[1] ?? 0);
+/** How much there is to copy, more or less. */
+const added = ({ both, path }: Work): number => Math.abs((both.here.get(path)?.[0] ?? 0) - (both.there.get(path)?.[0] ?? 0));
 /** What the other machine cannot do without, then the newest. */
-const inOrder = (list: Work[]): Work[] =>
+const inOrder = (list: Work[], first: (work: Work) => number = changedAt): Work[] =>
   list
-    .map((work) => ({ work, vital: work.both.tree.vital ? 1 : 0, at: changedAt(work) }))
-    .sort((a, b) => b.vital - a.vital || b.at - a.at)
+    .map((work) => ({ work, vital: work.both.tree.vital ? 1 : 0, rank: first(work) }))
+    .sort((a, b) => b.vital - a.vital || b.rank - a.rank)
     .map(({ work }) => work);
 
 /** Neighbours with the same step, up to a size worth one request. */
@@ -631,7 +693,7 @@ function* batches(list: Work[]): Generator<Work[]> {
   let batch: Work[] = [];
   let bytes = 0;
   for (const work of list) {
-    const size = Math.abs((work.both.here.get(work.path)?.[0] ?? 0) - (work.both.there.get(work.path)?.[0] ?? 0));
+    const size = added(work);
     if (batch.length > 0 && (batch[0]!.step !== work.step || batch.length >= BATCH_FILES || bytes + size > BATCH_BYTES)) {
       yield batch;
       batch = [];
@@ -641,6 +703,12 @@ function* batches(list: Work[]): Generator<Work[]> {
     bytes += size;
   }
   if (batch.length > 0) yield batch;
+}
+
+/** A file that changed just while it was copied is no reason to give up. */
+async function severalTimes(pass: (first: boolean) => Promise<boolean>): Promise<boolean> {
+  for (let i = 0; i < 5; i++) if (await pass(i === 0)) return true;
+  return false;
 }
 
 async function inTurn<T>(items: Iterable<T>, run: (item: T) => Promise<unknown>): Promise<void> {

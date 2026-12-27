@@ -18,6 +18,14 @@ export type PeerRoutes = Record<string, (body: Record<string, unknown>) => unkno
 /** Asked with a stream of bytes. */
 export type PeerIntakes = Record<string, (body: Readable, query: URLSearchParams) => unknown>;
 
+/** The other machine was reached and says that it did not work, as opposed to not being reached. */
+export class AnsweredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AnsweredError';
+  }
+}
+
 /**
  * Answers on a Unix socket: the other machine (through the SSH tunnel) and
  * `lark-channel-bridge ha …` on this one. File permissions are the access
@@ -94,7 +102,7 @@ export function callPeer<T>(socketPath: string, route: string, body: unknown = {
           try {
             const data = JSON.parse(text) as T & { error?: string };
             if (res.statusCode === 200) resolve(data);
-            else reject(new Error(data.error ?? `HTTP ${res.statusCode}`));
+            else reject(new AnsweredError(data.error ?? `HTTP ${res.statusCode}`));
           } catch (err) {
             reject(err as Error);
           }
@@ -125,7 +133,7 @@ function exchange(socketPath: string, route: string, body: Readable): Promise<In
     req.once('response', (res) => {
       if (res.statusCode === 200) return resolve(res);
       textOf(res)
-        .then((text) => reject(new Error(errorIn(text) ?? `HTTP ${res.statusCode}`)), reject)
+        .then((text) => reject(new AnsweredError(errorIn(text) ?? `HTTP ${res.statusCode}`)), reject)
         // Turned down before everything was sent: no use going on.
         .finally(() => req.destroy());
     });

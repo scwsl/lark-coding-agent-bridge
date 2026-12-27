@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Transform, type Readable } from 'node:stream';
+import { PassThrough, Transform, type Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { servePeer } from '../../../src/ha/peer-link';
@@ -307,6 +307,53 @@ describe('files that either machine may change', () => {
     expect(engine.status().stuck).toEqual([]);
   });
 
+  it('leaves alone what is below a directory one side may not read, and nothing else', async () => {
+    const { engine, make } = await setup();
+    put('A', 'notes/closed/a', '1');
+    put('A', 'notes/open', '1');
+    expect(await engine.round()).toBe(true);
+    chmodSync(abs('B', 'notes/closed'), 0o000);
+    try {
+      put('A', 'notes/closed/a', '22');
+      put('A', 'notes/open', '22');
+      // Started anew it knows nothing of what was there but the journal, and that must not look like a deletion.
+      for (const each of [engine, make(), make()]) {
+        expect(await each.round()).toBe(true);
+        expect(get('A', 'notes/closed/a')).toBe('22');
+      }
+      expect(get('B', 'notes/open')).toBe('22');
+      expect(engine.status().unread).toEqual(['notes/closed']);
+    } finally {
+      chmodSync(abs('B', 'notes/closed'), 0o700);
+    }
+    expect(await engine.round()).toBe(true);
+    expect(get('B', 'notes/closed/a')).toBe('22');
+    expect(engine.status().unread).toBeUndefined();
+  });
+
+  it('is not held up by files it cannot take away, compare or date', async () => {
+    const { engine } = await setup();
+    for (const name of ['one', 'two', 'three']) put('A', `notes/fixed/${name}`, name);
+    put('A', 'notes/both', 'x');
+    await engine.round();
+    // Nothing can be removed from a directory that is read-only.
+    chmodSync(abs('B', 'notes/fixed'), 0o500);
+    for (const name of ['one', 'two', 'three']) drop('A', `notes/fixed/${name}`);
+    put('A', 'notes/both', 'a');
+    put('B', 'notes/both', 'b');
+    chmodSync(abs('B', 'notes/both'), 0o000);
+    put('A', 'notes/other', 'y');
+    try {
+      for (let i = 0; i < 3; i++) expect(await engine.round()).toBe(false);
+      expect(get('B', 'notes/other')).toBe('y');
+      expect(await engine.round()).toBe(true);
+      expect(engine.status().stuck.sort()).toEqual(['notes/both', 'notes/fixed/one', 'notes/fixed/three', 'notes/fixed/two']);
+    } finally {
+      chmodSync(abs('B', 'notes/fixed'), 0o700);
+      chmodSync(abs('B', 'notes/both'), 0o600);
+    }
+  });
+
   it('leaves whole files behind when the connection breaks, and finishes the next time', async () => {
     const { make, socket } = await setup();
     let cut = true;
@@ -471,6 +518,62 @@ describe("the bridge's state", () => {
     expect(get('A', 'state/sessions.json')).toBe('{"s":{"updatedAt":5}}');
     expect(get('A', 'state/new.json')).toBe('1');
     expect(has('A', 'state/kickoffs/k1.json')).toBe(false);
+  });
+
+  it('does not wait for files that cannot be copied, but for the machine itself it does', async () => {
+    const { engine, make, duty, logged } = await setup();
+    put('A', 'state/runs.json', '{}');
+    await engine.round();
+    Object.assign(duty, { here: false, there: true });
+    put('B', 'state/runs.json', '{"r":1}');
+    put('B', 'notes/secret', 'x');
+    chmodSync(abs('B', 'notes/secret'), 0o000);
+    put('B', 'notes/readable', 'y');
+    await engine.fetch();
+    expect(get('A', 'state/runs.json')).toBe('{"r":1}');
+    expect(get('A', 'notes/readable')).toBe('y');
+    expect(engine.status()).toMatchObject({ stuck: ['notes/secret'], fetchedAt: expect.any(Number) });
+    // Not even a directory any more.
+    rmSync(abs('B', 'notes'), { recursive: true });
+    put('B', 'notes', 'a file');
+    put('B', 'state/runs.json', '{"r":2}');
+    await engine.fetch();
+    expect(get('A', 'state/runs.json')).toBe('{"r":2}');
+    expect(get('A', 'notes/readable')).toBe('y');
+    expect(logged).toContain('files-left-behind');
+    await expect(make({ there: remoteSide(join(root, 'nobody')) }).fetch()).rejects.toThrow(/ENOENT/);
+  });
+
+  it('does not wait for a big file over a slow line, least of all one that is on its way already', async () => {
+    const { make, duty, logged, socket } = await setup();
+    const real = remoteSide(socket);
+    const started: string[] = [];
+    const slow: SyncSide = {
+      ...real,
+      give: async (wanted) => {
+        started.push(...wanted.map(({ path }) => path));
+        if (!wanted.some(({ path }) => path.includes('huge'))) return real.give(wanted);
+        // Never gets anywhere.
+        return new PassThrough();
+      },
+    };
+    const engine = make({ there: slow, intervals: { markMs: 0, changeOverMs: 300 } });
+    put('A', 'state/runs.json', '{}');
+    await engine.round();
+    Object.assign(duty, { here: false, there: true });
+    put('B', 'state/runs.json', '{"r":1}');
+    put('B', 'notes/huge', 'x'.repeat(9 * 1024 * 1024));
+    const pass = engine.round().catch((err: unknown) => String(err));
+    await expect.poll(() => started).toContain('notes/huge');
+    put('B', 'notes/talk.jsonl', '{"small":1}');
+    const at = performance.now();
+    await engine.fetch();
+    expect(performance.now() - at).toBeLessThan(2_000);
+    expect(await pass).toMatch(/interrupted/);
+    expect(get('A', 'notes/talk.jsonl')).toBe('{"small":1}');
+    expect(get('A', 'state/runs.json')).toBe('{"r":1}');
+    expect(has('A', 'notes/huge')).toBe(false);
+    expect(logged).toContain('files-left-behind');
   });
 
   it('is never taken from a machine that has not had a copy yet', async () => {
