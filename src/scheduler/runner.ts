@@ -448,6 +448,19 @@ export function scheduleLabel(job: ScheduledJob): string {
 
 
 /**
+ * A slot fired well after its time was missed or cut short — by a restart, or
+ * by the other machine of a pair going down halfway through it.
+ */
+const REPLAY_AFTER_MS = 2 * 60_000;
+const REPLAY_INSTRUCTION =
+  '这一次比计划时间晚：之前可能已经跑过一部分（进程重启、或当时值班的另一台机器中断）。' +
+  '先核对已有的产出（台账、已发的消息、已建的单子），已经做完的不要重复做，尤其不要重复发消息、建单、下发指令。';
+
+function isReplay(job: ScheduledJob, firedAt: number): boolean {
+  return job.nextRunAt !== undefined && firedAt - job.nextRunAt > REPLAY_AFTER_MS;
+}
+
+/**
  * Frame the ask so the agent knows it is running unattended: nobody is waiting
  * to answer a clarifying question, and the reply lands in a chat as-is.
  *
@@ -485,6 +498,7 @@ async function buildJobPrompt(
     `[定时任务 ${job.id}]`,
     `本次运行由 bridge 调度器在 ${formatDateTime(firedAt)} 触发（${scheduleLabel(job)}），没有人在旁边等着回答追问。`,
     '请直接完成任务并给出可以直接发到群里的结论；需要澄清的地方按最合理的假设推进，并在结论里说明假设。',
+    ...(isReplay(job, firedAt) ? [REPLAY_INSTRUCTION] : []),
     ...(ownerNotifyTarget(deps, job) ? [OWNER_BRIEF_INSTRUCTION] : []),
     ...(job.chatType !== 'p2p' ? [AT_INSTRUCTION] : []),
     '',

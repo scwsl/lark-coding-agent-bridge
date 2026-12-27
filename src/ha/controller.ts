@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { dutyChanged, type DutySource, type DutyState, type StopMode } from '../runtime/duty';
+import { dutyChanged, type DutyLimits, type DutySource, type DutyState, type StopMode } from '../runtime/duty';
 import { currentTerm, sameTerm, TermRowGoneError, type Board, type TermRecord } from './board';
 import { elapsedAtLeast, elapsedAtMost, type HaClock, type Moment } from './clock';
 import { DEFAULT_TIMINGS, Lease, Silence, type HaTimings, type Term } from './lease';
@@ -110,6 +110,7 @@ export interface HaControllerDeps {
   service: DutyService;
   log: (level: 'info' | 'warn', event: string, fields?: Record<string, unknown>) => void;
   version: string;
+  limits?: DutyLimits;
   timings?: HaTimings;
   intervals?: Partial<HaIntervals>;
   /** Survives a restart (ha-state.json); in memory only when left out. */
@@ -233,6 +234,24 @@ export class HaController implements DutySource {
 
   get machine(): string {
     return this.deps.machine;
+  }
+
+  get standIn(): boolean {
+    return this.deps.role === 'standby';
+  }
+
+  get limits(): DutyLimits | undefined {
+    return this.deps.limits;
+  }
+
+  /** Whether the other machine may change files here: not while this one uses them, or is about to. */
+  mayReceive(): boolean {
+    return !this.holds() && !this.trying && !this.serving && !this.releasing;
+  }
+
+  /** The other machine is up and stays out: what is not urgent may rely on it. */
+  peerUp(): boolean {
+    return this.directWorks();
   }
 
   state(): DutyState {

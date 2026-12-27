@@ -163,6 +163,15 @@ describe('scheduled job runs', () => {
     expect(JSON.stringify(sent[0]?.payload)).toContain('abc123');
   });
 
+  it('says so when it runs late: an earlier attempt may have got halfway', async () => {
+    mocks.startRunFlow.mockImplementation(async () => flowEmitting(answer));
+    const promptOf = (n: number) => mocks.startRunFlow.mock.calls[n]?.[0]?.prompt as string;
+    await runScheduledJob(makeDeps(), { ...job(), nextRunAt: Date.now() - 20_000 });
+    await runScheduledJob(makeDeps(), { ...job(), nextRunAt: Date.now() - 600_000 });
+    expect(promptOf(0)).not.toContain('比计划时间晚');
+    expect(promptOf(1)).toContain('比计划时间晚');
+  });
+
   it('runs under its own scope and remembers the job’s working directory', async () => {
     mocks.startRunFlow.mockResolvedValue(flowEmitting(answer));
     const setCwd = vi.fn();

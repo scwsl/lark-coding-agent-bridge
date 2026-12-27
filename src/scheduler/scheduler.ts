@@ -1,5 +1,5 @@
 import { log } from '../core/logger';
-import { mayStartWork } from '../runtime/duty';
+import { dutyLimits, mayStartWork } from '../runtime/duty';
 import { CronParseError, nextCronTime, parseCron } from './cron';
 import { notifyJobChat, runScheduledJob, scheduleLabel, type JobRunnerDeps } from './runner';
 import type { JobStore } from './store';
@@ -54,6 +54,8 @@ export class Scheduler {
   private stopping = false;
   /** Bumped by {@link stop}, so a fire queued before it knows not to start. */
   private stops = 0;
+  /** Due slots left for the other machine of a pair, said once each. */
+  private readonly left = new Map<string, number>();
 
   constructor(opts: SchedulerOptions) {
     this.opts = opts;
@@ -122,6 +124,12 @@ export class Scheduler {
       if (!job.enabled || job.nextRunAt === undefined) continue;
       if (job.nextRunAt > now) continue;
       if (this.inFlight.has(job.id)) continue;
+      if (dutyLimits().jobs.has(job.id)) {
+        // Not this machine's to do: the slot stays due, for the other one to replay when it is back.
+        if (this.left.get(job.id) !== job.nextRunAt) log.info('scheduler', 'job-left-to-primary', { jobId: job.id });
+        this.left.set(job.id, job.nextRunAt);
+        continue;
+      }
 
       const lateBy = now - job.nextRunAt;
       if (job.schedule.kind === 'cron' && lateBy > CRON_CATCHUP_WINDOW_MS) {

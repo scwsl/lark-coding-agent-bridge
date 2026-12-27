@@ -18,8 +18,14 @@ export interface HaConfig {
   board: { app: string; table: string };
   /** Message whose reactions serve as the second channel. */
   witness?: string;
-  /** Where takeovers are reported, besides the owner's private chat: a message to reply to in its topic. */
+  /** Takeovers are reported to this person's private chat (open_id)… */
+  owner?: string;
+  /** …and in the topic of this message. */
   journal?: string;
+  /** An address the agent cannot work without; a machine that cannot reach it is not fit for duty. */
+  probe?: string;
+  /** What this machine cannot do: jobs it leaves to the other one, and what its agents are told. */
+  limits?: { jobs: string[]; note?: string };
   /** How the primary reaches the standby. Only on the primary. */
   peer?: PeerAddress;
 }
@@ -53,6 +59,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
   const board = object(value.board, 'ha.json: board');
   const labels = value.labels === undefined ? {} : object(value.labels, 'ha.json: labels');
   const peer = value.peer === undefined ? undefined : object(value.peer, 'ha.json: peer');
+  const limits = value.limits === undefined ? undefined : object(value.limits, 'ha.json: limits');
   if (role === 'primary' && !peer) throw new Error('ha.json: the primary needs "peer"');
   if (role === 'standby' && peer) throw new Error('ha.json: only the primary has a "peer"');
   return {
@@ -60,10 +67,19 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
     role,
     labels: Object.fromEntries(Object.entries(labels).map(([k, v]) => [k, string(v, `labels.${k}`)])),
     board: { app: string(board.app, 'board.app'), table: string(board.table, 'board.table') },
-    ...(value.witness === undefined ? {} : { witness: string(value.witness, 'witness') }),
-    ...(value.journal === undefined ? {} : { journal: string(value.journal, 'journal') }),
+    ...optional(value, 'witness'),
+    ...optional(value, 'owner'),
+    ...optional(value, 'journal'),
+    ...optional(value, 'probe'),
+    ...(limits
+      ? { limits: { jobs: Array.isArray(limits.jobs) ? limits.jobs.map((id) => string(id, 'limits.jobs')) : [], ...optional(limits, 'note') } }
+      : {}),
     ...(peer ? { peer: { ssh: string(peer.ssh, 'peer.ssh'), identity: home(string(peer.identity, 'peer.identity')) } } : {}),
   };
+}
+
+function optional<K extends string>(value: Record<string, unknown>, key: K): { [P in K]?: string } {
+  return value[key] === undefined ? {} : ({ [key]: string(value[key], key) } as { [P in K]?: string });
 }
 
 const home = (path: string): string => (path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Scheduler } from '../../../src/scheduler/scheduler';
 import { JobStore } from '../../../src/scheduler/store';
 import type { JobRunRecord, ScheduledJob } from '../../../src/scheduler/types';
+import { installDuty, type DutyState } from '../../../src/runtime/duty';
 
 let dir: string;
 let store: JobStore;
@@ -470,5 +471,39 @@ describe('scheduler concurrency', () => {
     await vi.waitFor(() => expect(started).toEqual(['a', 'b']));
     release.get('b')!();
     await ticking;
+  });
+});
+
+describe('two machines sharing the bot', () => {
+  let state: DutyState = 'on';
+  afterEach(() => installDuty(undefined));
+
+  const setup = (limited: string[] = []) => {
+    installDuty({ machine: 'm4', standIn: true, state: () => state, limits: { jobs: new Set(limited) } });
+    const ran: string[] = [];
+    const scheduler = makeScheduler({ now: () => 1_000_000, runJob: async (j) => (ran.push(j.id), ok()) });
+    return { ran, scheduler };
+  };
+
+  it('fires nothing on the machine that is not on duty', async () => {
+    const due = store.add(job({ nextRunAt: 999_000 }));
+    const { ran, scheduler } = setup();
+    for (state of ['off', 'suspended'] as const) await scheduler.tick();
+    expect(ran).toEqual([]);
+    expect(store.get(due.id)?.nextRunAt).toBe(999_000);
+    state = 'on';
+    await scheduler.tick();
+    expect(ran).toEqual([due.id]);
+  });
+
+  it('leaves a job this machine cannot do due, for the other one to replay', async () => {
+    state = 'on';
+    const other = store.add(job({ nextRunAt: 999_000 }));
+    const mine = store.add(job({ nextRunAt: 999_000 }));
+    const { ran, scheduler } = setup([other.id]);
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(ran).toEqual([mine.id]);
+    expect(store.get(other.id)).toMatchObject({ enabled: true, nextRunAt: 999_000 });
   });
 });

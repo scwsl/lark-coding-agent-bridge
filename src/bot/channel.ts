@@ -169,7 +169,7 @@ import { handleCommentMention } from './comments';
 import { recordRunSessionEvent, startRunFlow } from './run-flow';
 import { reportInterruptedRuns } from './interrupted-notice';
 import { RunRegistry } from '../runtime/run-registry';
-import { dutyMachine, onDuty, type StopMode } from '../runtime/duty';
+import { dutyLimits, dutyMachine, onDuty, standingIn, type StopMode } from '../runtime/duty';
 import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption } from '../knowledge/inject';
 import { NoteExposure } from '../knowledge/exposure';
 import { PushLog } from '../knowledge/push-log';
@@ -349,6 +349,8 @@ function stringifyArgs(args: unknown[]): string {
 
 /** How long shutdown will wait on interruption notices before giving up. */
 const SHUTDOWN_NOTICE_BUDGET_MS = 5_000;
+/** …and, when the other machine takes over, on pushing the notes it will read. */
+const HANDOVER_NOTES_BUDGET_MS = 30_000;
 
 /**
  * Await `task`, but never for longer than `ms`. Failures and timeouts are
@@ -1033,15 +1035,16 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // 自动整理 on, when its gates pass — never while the profile has anything
   // else to do. Notes the conversations the catalog records while the switch
   // is on, so a later run can still read the ones a newer conversation replaced.
-  // Held off when the bridge kept dying with it on (crash-guard.ts).
+  // Held off when the bridge kept dying with it on (crash-guard.ts), and not
+  // done at all by a machine that only stands in: it can wait for the other one.
   let dream: DreamService | undefined;
   let dreamSuspended: DreamSuspension | undefined;
   const dreamGuard = deps.appPaths?.profileDir
     ? new DreamCrashGuard(join(deps.appPaths.profileDir, 'dream-guard.json'))
     : undefined;
-  if (knowledge && getDream(controls.cfg)) dreamSuspended = await dreamGuard?.begin();
+  if (knowledge && getDream(controls.cfg) && !standingIn()) dreamSuspended = await dreamGuard?.begin();
   controls.dreamSuspended = dreamSuspended;
-  if (knowledge && deps.appPaths?.profileDir && !dreamSuspended) {
+  if (knowledge && deps.appPaths?.profileDir && !dreamSuspended && !standingIn()) {
     const notDream = (scope: string) => !scope.startsWith('dream:');
     dream = new DreamService({
       profile: controls.profile,
@@ -1115,6 +1118,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       ...(identity.name ? { name: identity.name } : {}),
       ...(ownerOpenId ? { ownerOpenId } : {}),
       ...(ownerName ? { ownerName } : {}),
+      ...(dutyLimits().note ? { machineNote: dutyLimits().note } : {}),
     });
   }
   log.info('ws', 'connected', {
@@ -1192,6 +1196,10 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       await dreamGuard?.close();
       await worktreeCleanup?.stop();
       await windowStagger?.stop();
+      // The other machine reads the notes from the shared repository: what was learned here goes there first.
+      if (mode === 'handover' && knowledgeAutoSync) {
+        await withDeadline(knowledgeAutoSync.tick().then(() => {}), HANDOVER_NOTES_BUDGET_MS, 'handover-notes');
+      }
       // Side by side: each gives its in-flight git a few seconds at most.
       await Promise.all([skillLibraries?.stop(), knowledgeAutoSync?.stop()]);
       controls.skillLibraries = undefined;

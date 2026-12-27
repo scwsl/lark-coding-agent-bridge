@@ -237,6 +237,8 @@ export interface AgentBotIdentity {
   /** The bot's owner (Lark application owner), so "whose bot are you" never depends on recall. */
   ownerOpenId?: string;
   ownerName?: string;
+  /** 双机: which machine this is and what it cannot reach. */
+  machineNote?: string;
 }
 
 export interface AgentAdapter {

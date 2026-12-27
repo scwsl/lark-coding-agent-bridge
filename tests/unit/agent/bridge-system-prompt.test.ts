@@ -115,3 +115,11 @@ describe('bridge system prompt owner identity', () => {
     expect(prompt).toContain('你的主人的 open_id 是 `ou_owner`');
   });
 });
+
+describe('bridge system prompt on one of two machines', () => {
+  it('says what this machine cannot reach, and nothing on a single one', () => {
+    const prompt = buildBridgeSystemPrompt({ openId: 'ou_self', machineNote: '现在在从机上跑，连不上 EFK。' });
+    expect(prompt).toContain('## 你现在所在的机器\n\n现在在从机上跑，连不上 EFK。');
+    expect(buildBridgeSystemPrompt({ openId: 'ou_self' })).not.toContain('你现在所在的机器');
+  });
+});

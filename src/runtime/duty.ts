@@ -31,6 +31,17 @@ export interface DutySource {
   state(): DutyState;
   /** This machine's name in the pair. */
   machine: string;
+  /** On duty only while the other machine cannot be: what can wait for it, waits. */
+  standIn: boolean;
+  /** What this machine cannot do. */
+  limits?: DutyLimits;
+}
+
+export interface DutyLimits {
+  /** Scheduled jobs that need something only the other machine reaches: left for it. */
+  jobs: ReadonlySet<string>;
+  /** Told to every agent run on this machine, so that it says so instead of trying around it. */
+  note?: string;
 }
 
 let source: DutySource | undefined;
@@ -58,6 +69,16 @@ export function dutyShared(): boolean {
 /** This machine's name in the pair; undefined on a single machine. */
 export function dutyMachine(): string | undefined {
   return source?.machine;
+}
+
+/** 从机代班: housekeeping (课堂精练, jobs this machine cannot do) is left for the primary. */
+export function standingIn(): boolean {
+  return source?.standIn ?? false;
+}
+
+/** What this machine cannot do; nothing is off limits on a single machine. */
+export function dutyLimits(): DutyLimits {
+  return source?.limits ?? { jobs: new Set() };
 }
 
 /** To be called by the source whenever `state()` starts to answer differently. */
