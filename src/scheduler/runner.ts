@@ -213,6 +213,30 @@ export async function runScheduledJob(
     if (cap) clearTimeout(cap);
   }
 
+  const emptyError = emptyErrorOf(state);
+  if (emptyError !== undefined) {
+    // Nothing to deliver but the failure, and the scheduler's notice says that.
+    const record: JobRunRecord = {
+      startedAt,
+      finishedAt: Date.now(),
+      ok: false,
+      terminal: EMPTY_ERROR,
+      error: emptyError,
+    };
+    log.warn('scheduler', 'job-empty-error', { jobId: job.id, durationMs: record.finishedAt - startedAt, error: emptyError });
+    const owner = ownerNotifyTarget(deps, job);
+    const notice =
+      owner && !repeatsEmptyError(job, record)
+        ? planOwnerNotice({ ownerId: owner, terminal: 'error', answerText: undefined, error: emptyError, excludeAt: atExclusions(deps) })
+        : undefined;
+    if (notice) {
+      await sendToJobChat(deps, job, { text: notice.text }, notice.mentions).catch((err: unknown) => {
+        log.warn('scheduler', 'owner-notice-failed', { jobId: job.id, err: String(err) });
+      });
+    }
+    return record;
+  }
+
   // The same cut a chat reply gets: final-card and text (textReplyFinalOnly)
   // carry only the answer the run ends on. Cut before the markers are
   // stripped (a [[NO_REPLY]] answer must still be the answer).
@@ -276,6 +300,33 @@ export async function runScheduledJob(
               : (state.errorMsg ?? `运行结束状态：${state.terminal}`),
         }),
   };
+}
+
+/** The run ended in an error without an answer: reported, but the job itself is not at fault. */
+export const EMPTY_ERROR = 'empty_error';
+/** The same account trouble hits every run until it is fixed: one notice per job in this time. */
+const EMPTY_ERROR_REPEAT_MS = 6 * 60 * 60_000;
+
+/**
+ * What went wrong when the agent flagged its turn as failed and had no answer
+ * of its own — nothing at all, or only the error message. Undefined otherwise:
+ * a job may well end without output, and an answer is delivered as it is.
+ */
+function emptyErrorOf(state: RunState): string | undefined {
+  if (state.terminal !== 'done' || state.failure === undefined) return undefined;
+  const answer = answerTextOf(state)?.trim() ?? '';
+  // `failure` is capped in length, so the message may run on past it.
+  return !answer || answer.startsWith(state.failure) ? state.failure : undefined;
+}
+
+/** Whether this job already told its chat about the same trouble a short while ago. */
+export function repeatsEmptyError(job: ScheduledJob, record: JobRunRecord): boolean {
+  const last = job.lastRun;
+  return (
+    record.terminal === EMPTY_ERROR &&
+    last?.terminal === EMPTY_ERROR &&
+    record.startedAt - (last.notifiedAt ?? last.startedAt) < EMPTY_ERROR_REPEAT_MS
+  );
 }
 
 /**

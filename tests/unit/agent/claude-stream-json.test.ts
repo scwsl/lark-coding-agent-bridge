@@ -131,6 +131,15 @@ describe('Claude stream-json translator', () => {
     expect([...translateEvent({ type: 'result', session_id: 'sess-2' })][0]).not.toHaveProperty('threadId');
   });
 
+  it('says on done what went wrong when the turn was flagged as failed', () => {
+    const doneOf = (raw: object): unknown => [...translateEvent({ type: 'result', ...raw })].at(-1);
+    const failed = { type: 'done', terminationReason: 'normal' };
+    expect(doneOf({ subtype: 'success', is_error: true, result: 'API Error: 403' })).toMatchObject({ ...failed, failure: 'API Error: 403' });
+    expect(doneOf({ subtype: 'error_during_execution', errors: ['no org settings'] })).toMatchObject({ failure: 'no org settings' });
+    expect(doneOf({ subtype: 'error_max_turns' })).toMatchObject({ failure: 'error_max_turns' });
+    expect(doneOf({ subtype: 'success', is_error: false, result: 'ok' })).not.toHaveProperty('failure');
+  });
+
   it('ignores unknown, empty, and incomplete raw events', () => {
     expect([...translateEvent(null)]).toEqual([]);
     expect([...translateEvent({ type: 'assistant', message: { content: [{ type: 'text', text: '' }] } })]).toEqual([]);

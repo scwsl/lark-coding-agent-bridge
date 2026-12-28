@@ -1,7 +1,14 @@
 import { log } from '../core/logger';
 import { dutyLimits, mayStartWork } from '../runtime/duty';
 import { CronParseError, nextCronTime, parseCron } from './cron';
-import { notifyJobChat, runScheduledJob, scheduleLabel, type JobRunnerDeps } from './runner';
+import {
+  EMPTY_ERROR,
+  notifyJobChat,
+  repeatsEmptyError,
+  runScheduledJob,
+  scheduleLabel,
+  type JobRunnerDeps,
+} from './runner';
 import type { JobStore } from './store';
 import { jobTitleMd, type JobRunRecord, type ScheduledJob } from './types';
 
@@ -253,13 +260,18 @@ export class Scheduler {
 
     // Hitting `cronRunMaxMinutes` is reported like any failure but does not
     // count toward auto-disable: a job that has simply grown longer should
-    // not be switched off after a few slow weeks.
+    // not be switched off after a few slow weeks. Neither does an error without
+    // any answer (login refused, API down): every job hits it until it is fixed.
     const failureStreak = record.ok
       ? 0
-      : record.terminal === 'max_duration'
+      : record.terminal === 'max_duration' || record.terminal === EMPTY_ERROR
         ? (job.failureStreak ?? 0)
         : (job.failureStreak ?? 0) + 1;
     const exhausted = failureStreak >= MAX_FAILURE_STREAK;
+    const repeated = repeatsEmptyError(job, record);
+    if (record.terminal === EMPTY_ERROR) {
+      record.notifiedAt = repeated ? (job.lastRun?.notifiedAt ?? job.lastRun?.startedAt) : record.startedAt;
+    }
     const current = this.store.get(job.id) ?? job;
     this.store.update(job.id, {
       lastRun: record,
@@ -269,7 +281,7 @@ export class Scheduler {
         : { nextRunAt: this.computeNextRun(current, this.now()) }),
     });
 
-    if (!record.ok) {
+    if (!record.ok && !repeated) {
       await notifyJobChat(
         this.opts,
         job,

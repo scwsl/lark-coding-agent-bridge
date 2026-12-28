@@ -371,7 +371,7 @@ describe('ClaudeAdapter process contract', () => {
     });
 
     expect(await collect(run.events)).toEqual([
-      { type: 'done', sessionId: 'sess-err', terminationReason: 'normal' },
+      { type: 'done', sessionId: 'sess-err', terminationReason: 'normal', failure: 'error_during_execution' },
     ]);
   });
 

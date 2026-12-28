@@ -263,6 +263,30 @@ describe('scheduler ticking', () => {
     expect(sent).toHaveLength(7);
   });
 
+  it('reports an error without an answer once in a while, and never disables the job for it', async () => {
+    let now = new Date('2026-09-22T08:00:00').getTime();
+    const runJob = async (): Promise<JobRunRecord> => ({
+      startedAt: now,
+      finishedAt: now + 5_000,
+      ok: false,
+      terminal: 'empty_error',
+      error: 'API Error: 403',
+    });
+    const scheduler = makeScheduler({ now: () => now, runJob });
+    const created = store.add(job({ schedule: { kind: 'cron', expr: '0 * * * *' } }));
+    scheduler.armJob(created.id);
+    now = new Date('2026-09-22T09:00:30').getTime();
+
+    // 09:00 to 20:00, hourly: said at 09:00 and again at 15:00.
+    for (let i = 0; i < 12; i++) {
+      await scheduler.tick();
+      now += 60 * 60_000;
+    }
+    expect(sent).toHaveLength(2);
+    expect(JSON.stringify(sent[0]?.payload)).toContain('API Error: 403');
+    expect(store.get(created.id)).toMatchObject({ enabled: true, failureStreak: 0 });
+  });
+
   it('clears the failure streak after a success', async () => {
     let now = new Date('2026-09-22T08:00:00').getTime();
     let outcome = bad;

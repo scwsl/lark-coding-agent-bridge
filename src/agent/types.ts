@@ -84,6 +84,12 @@ export type AgentEvent =
       sessionId?: string;
       threadId?: string;
       terminationReason: 'normal' | 'interrupted' | 'timeout';
+      /**
+       * The agent closed the turn itself but flagged it as an error (login
+       * refused, API error): what it said about it. A chat shows that text
+       * already; an unattended run needs to know it was not an answer.
+       */
+      failure?: string;
     }
   | { type: 'error'; message: string; terminationReason: 'failed' | 'interrupted' | 'timeout' }
   /**

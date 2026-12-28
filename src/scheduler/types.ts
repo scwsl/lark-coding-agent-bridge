@@ -60,6 +60,8 @@ export interface JobRunRecord {
   terminal?: string;
   /** Why it did not run / did not succeed, for `/cron list`. */
   error?: string;
+  /** When a run of the current streak of empty errors last said so in the chat. */
+  notifiedAt?: number;
 }
 
 export function isScheduledJob(value: unknown): value is ScheduledJob {

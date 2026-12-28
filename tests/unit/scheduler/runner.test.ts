@@ -296,6 +296,28 @@ describe('scheduled job runs', () => {
     expect(record.ok).toBe(true);
     expect(sent).toHaveLength(0);
   });
+
+  it.each([
+    ['nothing at all', []],
+    ['only the error message', [{ type: 'text', delta: 'API Error: 403 no access' }]],
+  ] as Array<[string, AgentEvent[]]>)('is a failure when the turn ended in an error with %s', async (_name, events) => {
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([...events, { type: 'done', terminationReason: 'normal', failure: 'API Error: 403 no access' }]),
+    );
+    const record = await runScheduledJob(makeDeps(), job());
+    expect(record).toMatchObject({ ok: false, terminal: 'empty_error', error: 'API Error: 403 no access' });
+    // The scheduler's failure notice says it; the error is not sent as the result.
+    expect(sent).toHaveLength(0);
+  });
+
+  it('still delivers an answer from a turn that was flagged as failed', async () => {
+    mocks.startRunFlow.mockResolvedValue(
+      flowEmitting([{ type: 'text', delta: '昨天有两次构建失败。' }, { type: 'done', terminationReason: 'normal', failure: 'error_max_turns' }]),
+    );
+    const record = await runScheduledJob(makeDeps(), job());
+    expect(record.ok).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
 });
 
 const narrated: AgentEvent[] = [

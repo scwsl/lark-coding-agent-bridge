@@ -47,6 +47,20 @@ interface ClaudeRawEvent {
   task_id?: string;
   status?: string;
   summary?: string;
+  /** On `result`: the turn ended in an error, whatever the subtype says. */
+  is_error?: boolean;
+  result?: unknown;
+  errors?: unknown;
+}
+
+const FAILURE_MAX_CHARS = 300;
+
+/** What a `result` line flagged as failed says went wrong; undefined when it did not fail. */
+function failureOf(evt: ClaudeRawEvent): string | undefined {
+  if (evt.is_error !== true && (evt.subtype === undefined || evt.subtype === 'success')) return undefined;
+  const errors = Array.isArray(evt.errors) ? evt.errors.filter((e) => typeof e === 'string').join('; ') : '';
+  const said = (typeof evt.result === 'string' ? evt.result.trim() : '') || errors.trim();
+  return (said || evt.subtype || 'error').slice(0, FAILURE_MAX_CHARS);
 }
 
 /** How a task's failure summary says the quota refused it. */
@@ -203,7 +217,13 @@ export function* translateEvent(raw: unknown): Generator<AgentEvent> {
         costUsd: evt.total_cost_usd,
       };
     }
-    yield { type: 'done', sessionId: evt.session_id, terminationReason: 'normal' };
+    const failure = failureOf(evt);
+    yield {
+      type: 'done',
+      sessionId: evt.session_id,
+      terminationReason: 'normal',
+      ...(failure ? { failure } : {}),
+    };
   }
 }
 
