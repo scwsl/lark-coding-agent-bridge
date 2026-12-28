@@ -31,7 +31,7 @@ async function setup(over: Partial<SyncDeps> = {}) {
   const { routes, intakes } = sideRoutes(far);
   const socket = join(root, 's');
   const server = await servePeer(socket, routes, intakes);
-  const marks: Array<[number, boolean]> = [];
+  const marks: Array<[number, boolean, number]> = [];
   const logged: string[] = [];
   const make = (more: Partial<SyncDeps> = {}) =>
     new SyncEngine({
@@ -40,7 +40,7 @@ async function setup(over: Partial<SyncDeps> = {}) {
       trees: TREES,
       dir: join(root, 'journal'),
       onDuty: () => duty.here,
-      mark: async (at, ready) => void marks.push([at, ready]),
+      mark: async (at, ready, old) => void marks.push([at, ready, old]),
       log: (_level, event) => logged.push(event),
       intervals: { markMs: 0 },
       ...over,
@@ -508,6 +508,29 @@ describe('files that either machine may change', () => {
     expect(await engine.round()).toBe(true);
     expect(get('B', 'notes/new')).toBe('from today');
     await expect.poll(() => has('B', 'notes/old')).toBe(true);
+  });
+
+  it('starts with the scripts and notes among what is old, not with what was written last', async () => {
+    const { make, marks } = await setup();
+    const sent: string[] = [];
+    const here = new LocalSide(join(root, 'A'), () => true);
+    closing.push(() => here.close());
+    const give = here.give.bind(here);
+    here.give = (wanted) => (sent.push(...wanted.map(({ path }) => path)), give(wanted));
+    const engine = make({ here });
+    const days = (n: number) => Date.now() - n * 86_400_000;
+    put('A', 'notes/picture.png', 'p', days(3));
+    put('A', 'notes/export.json', 'x'.repeat(70_000), days(4));
+    put('A', 'notes/talk.jsonl', '{}\n', days(5));
+    put('A', 'notes/tool.py', 'print()', days(60));
+    put('A', 'notes/note.md', '#', days(90));
+    expect(await engine.round()).toBe(true);
+    expect(engine.status()).toMatchObject({ outstanding: 5, old: expect.any(Number), oldBytes: expect.any(Number) });
+    await expect.poll(() => engine.status()).toMatchObject({ outstanding: 0, old: 0, oldBytes: 0 });
+    expect(sent.map((path) => path.slice(6))).toEqual(['tool.py', 'note.md', 'picture.png', 'export.json', 'talk.jsonl']);
+    // The other machine is told how many are still to come.
+    await engine.round();
+    expect(marks.at(-1)).toEqual([expect.any(Number), true, 0]);
   });
 
   it('does not wait with what the other machine cannot work without, however old', async () => {

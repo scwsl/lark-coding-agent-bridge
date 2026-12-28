@@ -58,7 +58,7 @@ export class FileSync {
 
     if (!peer) {
       const { routes, intakes } = sideRoutes(this.here);
-      this.routes = { ...routes, 'sync/mark': ({ at, ready }) => this.mark.set(Number(at), ready === true) };
+      this.routes = { ...routes, 'sync/mark': ({ at, ready, old }) => this.mark.set(Number(at), ready === true, typeof old === 'number' ? old : undefined) };
       this.intakes = intakes;
       return;
     }
@@ -73,9 +73,9 @@ export class FileSync {
       trees,
       dir: join(rootDir, 'ha-sync'),
       onDuty: () => !mayReceive(),
-      mark: async (at, ready) => {
-        await this.mark.set(at, ready);
-        await callPeer(direct, 'sync/mark', { at, ready });
+      mark: async (at, ready, old) => {
+        await this.mark.set(at, ready, old);
+        await callPeer(direct, 'sync/mark', { at, ready, old });
       },
       ...(this.mark.at === undefined ? {} : { markedAt: this.mark.at }),
       ...(intervals ? { intervals } : {}),
@@ -96,7 +96,7 @@ export class FileSync {
   }
 
   status(): unknown {
-    return this.engine?.status() ?? { completeAt: this.mark.at, ready: this.mark.ready };
+    return this.engine?.status() ?? { completeAt: this.mark.at, ready: this.mark.ready, ...(this.mark.old === undefined ? {} : { old: this.mark.old }) };
   }
 
   async start(): Promise<void> {

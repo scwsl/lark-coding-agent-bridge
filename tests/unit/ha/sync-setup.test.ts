@@ -123,7 +123,7 @@ describe('FileSync', () => {
     await again.engine!.round();
     expect(standby.mark.at).toBe(again.mark.at);
     expect(standby.copy.completeAt()).toBe(standby.mark.at);
-    expect(standby.status()).toEqual({ completeAt: standby.mark.at, ready: standby.mark.ready });
+    expect(standby.status()).toEqual({ completeAt: standby.mark.at, ready: standby.mark.ready, old: standby.mark.old });
     await again.stop();
     await stop();
   });

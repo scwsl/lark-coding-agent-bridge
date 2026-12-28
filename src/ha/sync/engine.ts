@@ -45,6 +45,9 @@ const SLOW_MS = 3_000;
 /** Older than this, or bigger than {@link BIG}: sent when there is nothing better to do. */
 const RECENT_MS = 2 * 24 * 3_600_000;
 const BIG = 32 * 1024 * 1024;
+/** What is run, read or looked up: somebody misses it the moment they need it, and all of it together is little. The first of what waits. */
+const USEFUL = /\.(py|sh|zsh|[cm]?js|ts|md|txt|csv|sql|json|toml|ya?ml|plist|html)$/i;
+const SMALL = 64 * 1024;
 /** One request carries this much at most, unless a single file is bigger. */
 const BATCH_FILES = 200;
 const BATCH_BYTES = 8 * 1024 * 1024;
@@ -71,8 +74,8 @@ export interface SyncDeps {
   dir: string;
   /** This machine is on duty: the bridge's state goes from here to there. */
   onDuty: () => boolean;
-  /** Everything had been copied at this time (wall clock). `ready`: including the files. */
-  mark: (at: number, ready: boolean) => Promise<void>;
+  /** Everything had been copied at this time (wall clock). `ready`: including the files, but for `old` ones. */
+  mark: (at: number, ready: boolean, old: number) => Promise<void>;
   /** When `mark` was last called, before a restart. */
   markedAt?: number;
   log: (level: 'info' | 'warn', event: string, fields?: Record<string, unknown>) => void;
@@ -121,8 +124,10 @@ export interface SyncStatus {
   outstanding: number;
   /** Files that stay where they are because of their size. */
   tooBig: number;
-  /** Of these: not urgent. */
+  /** Of these: not urgent… */
   old: number;
+  /** …and how much that is to copy (bytes). */
+  oldBytes: number;
   /** Of these: given up on until they change. */
   stuck: string[];
   /** Directories that one of the machines may not read; what is below them stays where it is. */
@@ -299,6 +304,7 @@ export class SyncEngine {
       outstanding: count(({ todo }) => todo.size) - tooBig,
       tooBig,
       old: this.old.length,
+      oldBytes: this.old.reduce((sum, work) => sum + toCopy(work), 0),
       stuck: this.files.flatMap((both) => [...both.failed.keys()].filter((path) => this.isStuck(both, path)).map((path) => join(both.tree.path, path))),
       ...(unread.length > 0 ? { unread } : {}),
       ...(this.problem ? { problem: this.problem } : {}),
@@ -339,7 +345,7 @@ export class SyncEngine {
     if (same) {
       this.stateAt = startedAt;
       if (this.now() - this.markedAt >= this.every.markMs) {
-        await this.deps.mark(startedAt, this.filesAt !== undefined);
+        await this.deps.mark(startedAt, this.filesAt !== undefined, this.old.length);
         this.markedAt = this.now();
       }
     }
@@ -384,7 +390,7 @@ export class SyncEngine {
       else (this.isOld(work) ? old : recent).push(work);
     }
     await this.save(this.files);
-    this.old = inOrder(old);
+    this.old = inOrder(old, (work) => changedAt(work) + (isUseful(work) ? Number.MAX_SAFE_INTEGER / 2 : 0));
     let failed = 0;
     const run = async (batch: Work[]) => (failed += await this.carryOut(batch));
     // Changing over there is little time: one big file must not keep all the small ones.
@@ -797,6 +803,7 @@ async function sharedStart(here: SyncSide, there: SyncSide, path: string, length
   return 0;
 }
 
+const isUseful = (work: Work): boolean => USEFUL.test(work.path) && toCopy(work) <= SMALL;
 const changedAt = ({ both, path }: Work): number => Math.max(both.here.get(path)?.[1] ?? 0, both.there.get(path)?.[1] ?? 0);
 /** How much goes over the line, more or less. */
 const toCopy = ({ both, path, step }: Work): number => {
