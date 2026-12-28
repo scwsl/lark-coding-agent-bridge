@@ -104,6 +104,12 @@ describe('BridgeDuty', () => {
     expect(log).toEqual(['kill', 'extra off', 'shutdown lost']);
   });
 
+  it('has the records closed before it kills, when it is unclear who is on duty', async () => {
+    const { duty, log } = setup('primary');
+    await duty.stop('suspended');
+    expect(log).toEqual(['shutdown suspended', 'kill', 'extra off']);
+  });
+
   it('stops in good order otherwise', async () => {
     const { duty, log } = setup('primary');
     await duty.stop('handover');

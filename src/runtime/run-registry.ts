@@ -88,6 +88,7 @@ export async function readRunRecords(path: string): Promise<RunRecord[]> {
  */
 export class RunRegistry {
   private data: RunMap = {};
+  private left = false;
   private readonly file: JsonFile;
   private readonly pid: number;
   private readonly host: string | undefined;
@@ -169,6 +170,11 @@ export class RunRegistry {
     return own;
   }
 
+  /** What is on record stays there for the next start to find, whatever still ends here. */
+  leave(): void {
+    this.left = true;
+  }
+
   size(): number {
     return Object.keys(this.data).length;
   }
@@ -183,6 +189,7 @@ export class RunRegistry {
   }
 
   private schedulePersist(): void {
+    if (this.left) return;
     // Records are replaced, never mutated, so serialising now equals serialising the shallow copy later.
     this.file.write(`${JSON.stringify(this.data, null, 2)}\n`);
   }

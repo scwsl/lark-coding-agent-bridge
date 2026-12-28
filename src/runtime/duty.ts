@@ -24,6 +24,12 @@ export type StopMode =
   | 'handover'
   /** The other machine is already acting: kill, say nothing, register nothing. */
   | 'lost'
+  /**
+   * The process is going away while it is unclear who is on duty: end
+   * everything and say nothing, but leave the records on disk as they are.
+   * The next start goes on from them, or the other machine's copy replaces them.
+   */
+  | 'suspended'
   /** The process is going away. */
   | 'shutdown';
 

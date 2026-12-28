@@ -420,7 +420,17 @@ export class HaController implements DutySource {
     this.stopping = true;
     const term = this.holds() ? this.lease.term : undefined;
     if (term) {
-      await this.inOrder(() => this.stopService(this.lease.valid() ? 'shutdown' : 'lost'));
+      await this.inOrder(() => {
+        // Ran out, but nobody is known to have taken over: what was going on here is not void yet.
+        const mode = this.lease.valid() ? 'shutdown' : 'suspended';
+        const stopped = this.stopService(mode);
+        if (mode === 'suspended') {
+          // Nothing will settle it any more. Only now, with the records closed, may what waits for that give up.
+          this.phaseNow = 'watching';
+          dutyChanged();
+        }
+        return stopped;
+      });
       if (this.lease.valid()) {
         await this.deps.board
           .update(term.recordId, { beat: this.nextBeat(), summary: this.deps.service.summary() })

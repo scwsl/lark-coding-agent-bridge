@@ -95,6 +95,20 @@ describe('双机值班', () => {
     expect(world.violations).toEqual([]);
   });
 
+  it('shut down before anyone took over, it does not count its work as lost', async () => {
+    const { world, host, standby } = await settled();
+    host.online = false;
+    await until(world, () => host.service.frozen, 3 * MIN);
+    expect(host.controller.state()).toBe('suspended');
+    const down = host.controller.shutdown();
+    await world.run(10 * S);
+    await down;
+    expect(host.service.stops).toEqual(['suspended']);
+    expect(host.controller.state()).toBe('off');
+    await until(world, () => standby.service.running, 5 * MIN);
+    expect(world.violations).toEqual([]);
+  });
+
   it('does not depend on the board while the direct link works', async () => {
     const { world, host, standby } = await settled();
     world.boardUp = false;

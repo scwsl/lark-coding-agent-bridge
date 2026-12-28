@@ -76,8 +76,11 @@ export class BridgeDuty implements DutyService {
   async stop(mode: StopMode): Promise<void> {
     // Before anything gets the chance to react to being stopped: the other machine is at it already.
     if (mode === 'lost') this.deps.freezer.kill();
+    // The other way round here: the bridge closes its records first, or a killed run would be struck off as ended.
+    const down = mode === 'suspended' ? this.deps.host.shutdown(mode) : undefined;
+    if (down) this.deps.freezer.kill();
     await Promise.all((this.deps.extras ?? []).map((extra) => extra.stop(mode)));
-    await this.deps.host.shutdown(mode);
+    await (down ?? this.deps.host.shutdown(mode));
     this.deps.hosted?.open();
   }
 

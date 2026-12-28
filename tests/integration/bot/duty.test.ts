@@ -1,5 +1,5 @@
 import type { NormalizedMessage } from '@larksuite/channel';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,7 +143,7 @@ async function start(name: string, events: AgentEvent[][] = []): Promise<Machine
   return machine;
 }
 
-const stop = async (machine: Machine, mode: 'handover' | 'lost') => {
+const stop = async (machine: Machine, mode: 'handover' | 'lost' | 'suspended') => {
   machines.splice(machines.indexOf(machine), 1);
   await machine.bridge.disconnect(mode);
 };
@@ -199,6 +199,37 @@ describe('changing machines', () => {
     expect(file('runs.json')).toEqual({});
     expect(file('pending.json')).toEqual({});
     expect(JSON.stringify(file('auto-resume.json') ?? {})).not.toContain('oc_chat');
+  }, 15_000);
+
+  it('shut down while it is unclear who is on duty: says nothing, and goes on from its records after the restart', async () => {
+    const main = await start('main', [WORKING]);
+    await main.say('om_1', '查一下');
+    await until(() => expect(main.agent.runOptions).toHaveLength(1));
+    await until(() => expect(Object.keys(file('runs.json'))).toHaveLength(1));
+    await until(() => expect(file('sessions.json')).toMatchObject({ oc_chat: { sessionId: 'sess-1' } }));
+    await main.say('om_2', '还有一件事');
+    await until(() => expect(JSON.stringify(file('pending.json'))).toContain('om_2'));
+    const before = main.shown.length;
+    duty.state = 'suspended';
+    const stopped = stop(main, 'suspended');
+    duty.state = 'off';
+    dutyChanged();
+    main.release();
+    await stopped;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(main.shown.slice(before).join('\n')).not.toContain('中断');
+    expect(JSON.stringify(file('runs.json'))).toContain('om_1');
+    expect(JSON.stringify(file('pending.json'))).toContain('om_2');
+
+    // The machine it was: another process now.
+    const runs = file('runs.json') as unknown as Record<string, object>;
+    for (const id of Object.keys(runs)) runs[id] = { ...runs[id], ownerPid: 999_999 };
+    writeFileSync(join(tmp.profile, 'profiles/claude', 'runs.json'), JSON.stringify(runs));
+    duty.state = 'on';
+    const again = await start('main', [WORKING, WORKING]);
+    await until(() => expect(again.agent.runOptions).toHaveLength(1));
+    expect(again.agent.runOptions[0]).toMatchObject({ prompt: expect.stringContaining('还有一件事') });
+    expect(JSON.stringify(file('auto-resume.json'))).toContain('om_1');
   }, 15_000);
 
   it('holds a message while it is unclear who is on duty, then takes it or leaves it', async () => {

@@ -1187,7 +1187,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     }),
     disconnect: async (mode = 'reconnect') => {
       leaving = mode === 'reconnect' ? undefined : mode;
-      if (mode !== 'lost' && channel.getConnectionStatus?.()?.state === 'connected') intake.closing();
+      // Held back while it was unclear who is on duty, messages of the last seconds count as not seen.
+      if (mode !== 'lost' && mode !== 'suspended' && channel.getConnectionStatus?.()?.state === 'connected') intake.closing();
       activeRuns.pauseNewRuns('bridge-disconnect');
       if (mode === 'lost') {
         // What was queued and running here is the other machine's now.
@@ -1195,6 +1196,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         pendingStore?.drop();
         runs?.takeOwn();
       }
+      if (mode === 'suspended') runs?.leave();
       await dreamGuard?.close();
       await worktreeCleanup?.stop();
       await windowStagger?.stop();
@@ -1245,7 +1247,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       });
       if (mode === 'lost') {
         await autoResumer.drop();
-      } else if (runs) {
+      } else if (runs && mode !== 'suspended') {
         // Bounded: launchd is already counting down to SIGKILL, and a hung
         // Feishu call must not be what stops us from exiting cleanly.
         const own = runs.takeOwn();
