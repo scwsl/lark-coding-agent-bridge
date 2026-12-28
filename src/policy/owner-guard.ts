@@ -80,15 +80,33 @@ const CREDENTIAL_COMMANDS: readonly string[] = [
   String.raw`\bfind-(?:generic|internet)-password\b|\bdump-keychain\b|\bsecurity\s+(?:-\w+\s+)*(?:export\b|-i\b)`,
   // Git's stored logins.
   String.raw`\bgit\b[^\n;|&]*\scredential(?:-[\w-]+)?\s+(?:fill|get)\b|\bgit-credential-[\w-]+\s+get\b`,
+  // Logins kept in a git or npm config: named, or by a pattern that may match them.
+  String.raw`\bgit\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*config\s[^\n;|&]*(?:--get-regexp\s+(?!['"]?\^?(?:remote|branch|user|submodule|alias)\b)|[eE]xtra[hH]eader|[tT]oken|[pP]assw|[iI]nstead[oO]f)`,
+  String.raw`\b(?:npm|pnpm|yarn)\b[^\n;|&]*\s(?:config|c|get)\s[^\n;|&]*(?:_auth|[tT]oken|_password)|\bpnpm\s+(?:config|c)\s+(?:list|ls)\b`,
+  // Other keychain front ends.
+  String.raw`\bdocker-credential-[\w-]+\s+(?:get|list)\b|\bkeyring\b[^\n;|&]{0,80}\bget(?:_password|_credential|\s)`,
+  // A new long-lived Claude login, printed.
+  String.raw`\bclaude\s+setup-token\b`,
+  // Azure: the login's own token, vault secrets, and the keys of a resource.
+  // Listing resources, and the names of a vault's secrets, stays open.
+  String.raw`\bget-access-token\b|\blist-publishing-(?:credentials|profiles)\b|\bget-shared-keys\b|\b(?:list|show)-connection-strings?\b|\bgenerate-sas\b`,
+  String.raw`\baz\b[^\n;|&]*\bsecret['"\s,]+(?:show|download|backup)\b`,
+  String.raw`\baz\b[^\n;|&]*\b(?:keys['"\s,]+(?:list|show)|list-keys|credentials?['"\s,]+show|appsettings['"\s,]+list|connection-string['"\s,]+(?:list|show))\b`,
+  String.raw`\baz\b[^\n;|&]*\brest\b[^\n;|&]*(?:[kK]eys|[cC]redentials?|[sS]ecrets?|[cC]onnection[sS]trings?|[sS]as)\b`,
+  // What is in a Kubernetes secret; its name, type and age stay open.
+  String.raw`\bkubectl\b(?=[^\n;|&]*\sget\s)(?=[^\n;|&]*[\s,/]secrets?(?:[\s,/.]|$))[^\n;|&]*\s(?:-o\s*|--output[=\s]\s*|--template)(?!\s*=?(?:name|wide)\b)`,
   // Prints the request headers, the login among them.
   String.raw`\bjira\s[^\n;|&]*--debug\b`,
   // Prints how each tool server is started, tokens in its arguments included.
   String.raw`\bclaude\s+mcp\s+(?:get|list)\b`,
   // An interactive shell loads ~/.zshrc, which exports tokens.
-  String.raw`\b(?:zsh|bash)\s+(?:-\w+\s+)*-[a-z]*i[a-z]*(?=\s|$)`,
+  String.raw`\b(?:zsh|bash)\s+(?:--?[\w-]+\s+)*(?:-[a-z]*i[a-z]*|-o\s+interactive)(?=\s|$)`,
+  // A login on this very machine: whatever it runs is past every check here.
+  String.raw`\bssh\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*(?:[^\s@]+@)?(?:localhost|127\.[\d.]+|\[?::1\]?)(?=[\s'"]|$)`,
   // The environment of other processes: `ps eww`, `ps auxe`, `ps -E`. Plain
   // `ps -e` lists every process and `ps -o etime` a column; both stay open.
-  String.raw`(?:^|[\s;|&(\x60/])ps\s+(?:-\S+\s+)*(?:-[A-Za-z]*E[A-Za-z]*|[AaCcEefhjLlMmOoprSTtUuvwXx]*[eE][AaCcEefhjLlMmOoprSTtUuvwXx]*)(?=$|[\s;|&)\x60'"])`,
+  // The name after `-U` / `-p` is that option's value, not flags.
+  String.raw`(?:^|[\s;|&(\x60/])ps\s+(?:-\S+\s+)*(?<!\s-\w*[UuGgptoO]\s+)(?:-[A-Za-z]*E[A-Za-z]*|[AaCcEefhjLlMmOoprSTtUuvwXx]*[eE][AaCcEefhjLlMmOoprSTtUuvwXx]*)(?=$|[\s;|&)\x60'"])`,
 ];
 
 /**
