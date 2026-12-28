@@ -38,6 +38,8 @@ export interface DutyService {
   handOff(): Promise<void>;
   freeze(): void;
   thaw(): void;
+  /** What is frozen will not go on: end it. `stop` does so by itself. */
+  kill(): void;
   activity(): { active: number; waiting: number };
   /** Let messages queue instead of starting new turns; returns the undo. */
   hold(): () => void;
@@ -568,7 +570,11 @@ export class HaController implements DutySource {
   }
 
   private async stopService(mode: StopMode): Promise<void> {
-    if (!this.serving) return;
+    if (!this.serving) {
+      // Nothing to stop (its start failed, say), but what was frozen is still there: launchd's tasks, above all.
+      if (mode === 'lost' || mode === 'suspended') this.deps.service.kill();
+      return;
+    }
     this.serving = false;
     await this.deps.service
       .stop(mode)

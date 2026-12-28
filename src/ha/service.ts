@@ -97,6 +97,10 @@ export class BridgeDuty implements DutyService {
     this.deps.freezer.thaw();
   }
 
+  kill(): void {
+    this.deps.freezer.kill();
+  }
+
   activity(): { active: number; waiting: number } {
     return this.deps.host.activity();
   }

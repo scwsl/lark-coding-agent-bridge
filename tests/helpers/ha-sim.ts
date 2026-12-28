@@ -186,6 +186,7 @@ const before = (a: Scheduled, b: Scheduled): boolean => a.at < b.at || (a.at ===
 export class FakeService implements DutyService {
   running = false;
   frozen = false;
+  kills = 0;
   fit = true;
   active = 0;
   waiting = 0;
@@ -240,6 +241,10 @@ export class FakeService implements DutyService {
   }
   thaw(): void {
     this.frozen = false;
+  }
+  kill(): void {
+    this.frozen = false;
+    this.kills++;
   }
   activity(): { active: number; waiting: number } {
     return { active: this.active, waiting: this.waiting };
