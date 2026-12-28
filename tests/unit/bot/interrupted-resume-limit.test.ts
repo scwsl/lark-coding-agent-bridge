@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutoResumer, type PendingResume } from '../../../src/bot/auto-resume';
-import { autoResumeMessage, interruptedResumeFor } from '../../../src/bot/channel';
+import { attemptAfterInterrupt, autoResumeMessage, continuesByHand, interruptedResumeFor } from '../../../src/bot/channel';
 import { humanRequesters, senderTypeOf } from '../../../src/bot/prompt-build';
 import { MAX_INTERRUPT_RESUMES } from '../../../src/bot/task-ledger';
+import type { NormalizedMessage } from '@larksuite/channel';
 import type { RunRecord } from '../../../src/runtime/run-registry';
 
 const SCOPE = 'oc_x';
@@ -83,5 +84,49 @@ describe('a resumed run still knows who started it', () => {
   it('records from before the type was kept resume as before', () => {
     const rec = record({ resumeAs: { senderId: 'ou_a', chatType: 'group' } });
     expect(senderTypeOf(autoResumeMessage(interruptedResumeFor(rec, 'restart')!))).toBeUndefined();
+  });
+});
+
+describe('a task whose process keeps getting killed', () => {
+  /** The attempt numbers a task goes through, one interruption after another. */
+  async function attempts(reasons: Array<'killed' | 'shutdown' | 'moved'>): Promise<Array<number | undefined>> {
+    const resumer = new AutoResumer({ fire: async () => {}, now: () => 1 });
+    const out: Array<number | undefined> = [];
+    for (const reason of reasons) {
+      const attempt = attemptAfterInterrupt(resumer.nextAttempt(SCOPE, out.length > 0), reason);
+      out.push(attempt);
+      if (attempt === undefined) break;
+      await resumer.schedule({ ...interruptedResumeFor(record(), 'shutdown')!, attempt, resumeAt: 0 });
+      await resumer.tick();
+    }
+    return out;
+  }
+
+  it('is given up after MAX_INTERRUPT_RESUMES', async () => {
+    expect(await attempts(['killed', 'killed', 'killed', 'killed'])).toEqual([1, 2, 3, undefined]);
+  });
+
+  it('is not given up for restarts and hand-overs, however many', async () => {
+    expect(await attempts(['shutdown', 'moved', 'shutdown', 'shutdown', 'shutdown'])).toEqual([0, 0, 0, 0, 0]);
+    expect(await attempts(['killed', 'killed', 'shutdown', 'killed', 'shutdown', 'killed'])).toEqual([1, 2, 2, 3, 3, undefined]);
+  });
+});
+
+describe('going on by hand before the resume comes due', () => {
+  const waiting = interruptedResumeFor(record(), 'shutdown', 1_000)!;
+  const msg = (over: Partial<NormalizedMessage> = {}): NormalizedMessage =>
+    ({ senderId: 'ou_a', createTime: 2_000, content: '继续', rawContentType: 'text', ...over }) as NormalizedMessage;
+
+  it('replaces the resume', () => {
+    expect(continuesByHand(waiting, [msg()])).toBe(true);
+  });
+
+  it.each([
+    ['a message queued before the interruption', waiting, msg({ createTime: 900 })],
+    ['someone else in the chat', waiting, msg({ senderId: 'ou_b' })],
+    ['the resume itself', waiting, autoResumeMessage(waiting)],
+    ['a task waiting for quota', { ...waiting, kind: 'quota' as const }, msg()],
+  ])('does not for %s', (_name, resume, m) => {
+    expect(continuesByHand(resume, [m])).toBe(false);
   });
 });

@@ -2736,6 +2736,12 @@ async function submitBatchRun(
   // leaves a trace the next process can act on.
   const resumedRun = batch.some((m) => m.rawContentType === AUTO_RESUME_CONTENT_TYPE);
   const crashes = autoResumer?.crashesOf(scope, resumedRun) ?? 0;
+  const waitingResume = autoResumer?.get(scope);
+  if (waitingResume && continuesByHand(waitingResume, batch)) {
+    // Now, not when this run ends: the resume would come due in the meantime
+    // and do the same work once more right after it.
+    void autoResumer?.cancel(scope, 'continued-by-hand');
+  }
   const starterType = senderTypeOf(lastMsg);
   const chatName = mode === 'p2p' ? undefined : controls.knownChats?.find(c => c.id === chatId)?.name;
   runs?.start({
@@ -3694,11 +3700,16 @@ async function runTakenBatch(
       const shutdown = run.runTerminal === 'interrupted' && (handle.stopCause === 'shutdown' || handle.stopCause === 'moved');
       // Not when the other machine of a pair took over: it resumes from its own copy.
       if ((shutdown || (ownerRun && handle.ledger && killed)) && onDuty()) {
-        if (resumeAttempt > MAX_INTERRUPT_RESUMES) {
+        const reason = killed ? 'killed' : handle.stopCause === 'moved' ? 'moved' : 'shutdown';
+        const attempt = attemptAfterInterrupt(resumeAttempt, reason);
+        if (attempt === undefined) {
           log.warn('auto-resume', 'interrupt-gave-up', { scope, attempts: resumeAttempt - 1 });
+          const t = runStrings(locale);
+          void channel
+            .send(chatId, { markdown: t.interruptedGaveUp(t.interruptReasons[reason], resumeAttempt - 1) }, sendOpts)
+            .catch((err) => log.fail('auto-resume', err, { step: 'interrupt-notice' }));
         } else {
           const resumeAt = Date.now() + INTERRUPT_RESUME_DELAY_MS;
-          const reason = killed ? 'killed' : handle.stopCause === 'moved' ? 'moved' : 'shutdown';
           void autoResumer.schedule({
             scope,
             chatId,
@@ -3713,7 +3724,7 @@ async function runTakenBatch(
             kind: 'interrupted',
             ...(handle.ledger ? { ledger: handle.ledger } : {}),
             reason,
-            attempt: resumeAttempt,
+            attempt,
             ...(crashes ? { crashes } : {}),
             createdAt: Date.now(),
           });
@@ -3806,6 +3817,19 @@ function ownerNotifyTarget(controls: Controls, chatId: string): string | undefin
   return ownerId && isOwnerNotifyChat(controls.cfg, chatId) ? ownerId : undefined;
 }
 
+/**
+ * The attempt number a resume after an interruption carries, or undefined when
+ * the task has died too often. Only a killed process counts: a restart or a
+ * hand-over is ours, and says nothing about the task.
+ */
+export function attemptAfterInterrupt(
+  next: number,
+  reason: 'killed' | 'shutdown' | 'moved',
+): number | undefined {
+  if (reason !== 'killed') return next - 1;
+  return next > MAX_INTERRUPT_RESUMES ? undefined : next;
+}
+
 /** Chat type for access checks on resume — the same rule intake applies. */
 function resumeChatType(msg: NormalizedMessage, mode: ChatMode): 'p2p' | 'group' | 'topic' {
   return msg.chatType === 'p2p' ? 'p2p' : mode === 'topic' ? 'topic' : 'group';
@@ -3842,10 +3866,27 @@ export function interruptedResumeFor(
     kind: 'interrupted',
     ...(rec.ledger ? { ledger: rec.ledger } : {}),
     reason,
-    attempt: 1,
+    attempt: 0,
     ...(crashes ? { crashes } : {}),
     createdAt: now,
   };
+}
+
+/**
+ * Whether `batch` is the starter going on with the interrupted task `waiting`
+ * would resume. Not a message that was already queued when it was cut off, nor
+ * someone else's in the same chat: the task would never be finished.
+ */
+export function continuesByHand(waiting: PendingResume, batch: readonly NormalizedMessage[]): boolean {
+  return (
+    waiting.kind === 'interrupted' &&
+    batch.some(
+      (m) =>
+        m.rawContentType !== AUTO_RESUME_CONTENT_TYPE &&
+        m.senderId === waiting.senderId &&
+        m.createTime > waiting.createdAt,
+    )
+  );
 }
 
 /** Schedule resumes for the records that qualify; the rest just get the notice. */

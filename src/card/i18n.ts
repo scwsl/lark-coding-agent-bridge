@@ -96,6 +96,8 @@ export interface RunStrings {
   interruptedResumePromptNoLedger(reason: string): string;
   /** Told in the chat right after a run with a ledger died. */
   interruptedWillResume(reason: string, at: string): string;
+  /** Told instead when it has died that often that it is not picked up again. */
+  interruptedGaveUp(reason: string, times: number): string;
 }
 
 const zh: RunStrings = {
@@ -169,6 +171,8 @@ const zh: RunStrings = {
     '从中断的地方继续完成原任务；已经执行过的写操作、设备指令、发出的消息不要重复。如果原任务其实已经完成，简短说明即可。',
   interruptedWillResume: (reason, at) =>
     `⏯ 任务意外中断（${reason}）。将在 **${at}** 按任务台账自动继续，届时新开一张卡片接着做；发 \`/stop\` 可以取消。`,
+  interruptedGaveUp: (reason, times) =>
+    `⏹ 任务又意外中断（${reason}），已自动续跑 ${times} 次，不再自动继续。会话上下文还在，确认原因后回一句「继续」接着做。`,
 };
 
 const en: RunStrings = {
@@ -221,6 +225,9 @@ const en: RunStrings = {
   paused: (label, reset) => `⏸ **Task paused**: the Claude ${label} is used up${reset ? ` (resets ${reset})` : ''}.`,
   autoResumeAt: (at) =>
     `It will resume from its task ledger at **${at}** in a new card; send \`/stop\` to cancel.`,
+  interruptedGaveUp: (reason, times) =>
+    `⏹ The task was interrupted again (${reason}) after ${times} automatic resumes, so it will not resume by itself. ` +
+    'The conversation context is intact: once the cause is clear, reply "continue" to go on.',
   resumeManually: 'Once the quota resets, say "continue" and I will pick up where I stopped.',
   limitLabels: {
     five_hour: '5-hour quota',
