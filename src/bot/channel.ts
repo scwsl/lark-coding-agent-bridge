@@ -2210,6 +2210,7 @@ function planBatchAutoEffort(
           ...(quotes[0] ? { quoted: quotes[0].content } : {}),
           chatType: mode === 'p2p' ? 'p2p' : 'group',
           owner: isOwnerBatch(controls, batch, (m) => senderTypeOf(m) === 'bot'),
+          ...(batch.every((m) => m.rawContentType === AUTO_RESUME_CONTENT_TYPE) ? { resumed: true } : {}),
           ...(chatEffortCap ? { cap: chatEffortCap } : {}),
           classify: {
             cwd: join(deps.profileDir ?? tmpdir(), 'auto-effort-scratch'),

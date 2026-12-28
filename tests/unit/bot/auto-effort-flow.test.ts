@@ -63,6 +63,20 @@ describe('startAutoEffort', () => {
     expect(classifyMock).not.toHaveBeenCalled();
   });
 
+  it('keeps the rung for a task the bridge resumes, a manual one and an unrecorded conversation included', async () => {
+    const texts = ['[自动续跑] 上一轮任务意外中断（bridge 重启），会话上下文还在。请先核对实际进度，从中断的地方继续完成原任务。'];
+    const resume = (rung: number, handle?: string) => {
+      const store = new AutoEffortStore();
+      store.set('p2p:ou_owner', { rung, downVotes: 0, ...(handle ? { handle } : {}) });
+      return plan(store, { texts, resumed: true }).pick('sess-1', false);
+    };
+    expect(await resume(3, 'sess-1')).toMatchObject({ label: 'max', via: 'stay' });
+    expect(await resume(4, 'sess-1')).toMatchObject({ label: 'fable', via: 'stay' });
+    // Killed on its first message: the conversation was never written down.
+    expect(await resume(3)).toMatchObject({ label: 'max', via: 'stay' });
+    expect(classifyMock).not.toHaveBeenCalled();
+  });
+
   it('starts a short opener at the bottom', async () => {
     const p = plan(new AutoEffortStore(), { texts: ['你好'] });
     expect(await p.pick(undefined, false)).toMatchObject({ label: 'medium', via: 'fresh' });

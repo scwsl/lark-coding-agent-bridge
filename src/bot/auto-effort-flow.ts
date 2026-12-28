@@ -53,6 +53,11 @@ export interface StartAutoEffortInput {
   quoted?: string;
   chatType: 'p2p' | 'group';
   owner: boolean;
+  /**
+   * The bridge itself picks an interrupted or paused task up again: the prompt
+   * says nothing about how hard the task is, so it stays on the rung it ran on.
+   */
+  resumed?: boolean;
   /** The chat's effort (`chatEffort`, else `effort`): the ceiling for runs the owner didn't start. */
   cap?: EffortLevel;
   classify: { cwd: string; env: () => Record<string, string>; binary?: string };
@@ -108,7 +113,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
     forced = forcedRung(ladder, t);
     if (forced !== undefined) break;
   }
-  const short = isShortFollowUp(text, input.attachments);
+  const short = input.resumed === true || isShortFollowUp(text, input.attachments);
   const known = store.get(scope);
   const startedAt = now();
   const rating: Promise<ClassifierAnswer | undefined> =
@@ -173,7 +178,9 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
     ...(forced !== undefined ? { forcedLabel: ladder[forced]!.label } : {}),
     async pick(resumeFrom, liveProcess) {
       try {
-        const current = store.forConversation(scope, resumeFrom);
+        // A run cut off before it ended never recorded its conversation; what
+        // the bridge resumes is always the scope's latest run.
+        const current = input.resumed ? store.get(scope) : store.forConversation(scope, resumeFrom);
         // A manual rung (Fable) is in only when this message's prefix named it,
         // or when a short follow-up ("继续") continues a run that was on it.
         const manual = forced ?? (short && current && ladder[current.rung]?.manual ? current.rung : undefined);
@@ -201,7 +208,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           // A follow-up keeps the rung; a short opener starts at the bottom.
           decision = current
             ? decideRung({ ladder, allowed, current, target: current.rung })
-            : decideRung({ ladder, allowed });
+            : decideRung({ ladder, allowed, ...(input.resumed ? { target: unratedStartRung(ladder) } : {}) });
         } else {
           const waitMs =
             forced !== undefined ? 0 : current ? Math.max(0, wait.followUp - (now() - startedAt)) : wait.fresh;
