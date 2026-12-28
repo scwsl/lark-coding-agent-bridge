@@ -161,7 +161,10 @@ export async function runScheduledJob(
   });
   if (!flow.ok) {
     log.info('scheduler', 'job-rejected', { jobId: job.id, code: flow.rejectReason.code });
-    return fail(flow.rejectReason.userVisible);
+    return {
+      ...fail(flow.rejectReason.userVisible),
+      ...(flow.rejectReason.code === 'reconnect-in-progress' ? { terminal: NOT_STARTED } : {}),
+    };
   }
 
   log.info('scheduler', 'job-started', {
@@ -302,6 +305,8 @@ export async function runScheduledJob(
   };
 }
 
+/** The bridge was reconnecting, restarting or handing over: the slot is still to be run. */
+export const NOT_STARTED = 'not_started';
 /** The run ended in an error without an answer: reported, but the job itself is not at fault. */
 export const EMPTY_ERROR = 'empty_error';
 /** The same account trouble hits every run until it is fixed: one notice per job in this time. */

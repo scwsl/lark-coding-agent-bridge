@@ -3,6 +3,7 @@ import { dutyLimits, mayStartWork } from '../runtime/duty';
 import { CronParseError, nextCronTime, parseCron } from './cron';
 import {
   EMPTY_ERROR,
+  NOT_STARTED,
   notifyJobChat,
   repeatsEmptyError,
   runScheduledJob,
@@ -228,6 +229,13 @@ export class Scheduler {
       };
     } finally {
       this.inFlight.delete(job.id);
+    }
+
+    // Refused at the door while the bridge was going down, reconnecting or
+    // changing machines: nothing ran, the slot stays due.
+    if (!opts.manual && record.terminal === NOT_STARTED) {
+      log.info('scheduler', 'job-not-started', { jobId: job.id });
+      return record;
     }
 
     // Cut short by our own shutdown (a restart): the slot was not really run.

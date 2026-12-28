@@ -198,6 +198,22 @@ describe('scheduler ticking', () => {
     expect(channel.send).not.toHaveBeenCalled();
   });
 
+  it('keeps a one-shot, and says nothing, when the bridge took no new runs at that moment', async () => {
+    const now = new Date('2026-09-22T09:00:00').getTime();
+    const refused: JobRunRecord = { startedAt: 1, finishedAt: 2, ok: false, terminal: 'not_started', error: 'reconnecting' };
+    const runJob = vi.fn(async () => ok()).mockResolvedValueOnce(refused as never);
+    const scheduler = makeScheduler({ now: () => now, runJob });
+    const created = store.add(job({ schedule: { kind: 'once', at: now - 1000 } }));
+    store.update(created.id, { nextRunAt: now - 1000 });
+
+    await scheduler.tick();
+    expect(store.get(created.id)).toMatchObject({ nextRunAt: now - 1000 });
+    expect(channel.send).not.toHaveBeenCalled();
+    await scheduler.tick();
+    expect(runJob).toHaveBeenCalledTimes(2);
+    expect(store.get(created.id)).toBeUndefined();
+  });
+
   it('removes a one-shot after it fires', async () => {
     const now = new Date('2026-09-22T09:00:00').getTime();
     const runJob = vi.fn(async () => ok());

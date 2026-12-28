@@ -700,6 +700,8 @@ export class HaController implements DutySource {
     const term = this.lease.term;
     if (!term || this.releasing) return;
     this.releasing = true;
+    // Still on duty until the lease is given up: a job due by now is the other machine's, not one to refuse and skip.
+    const unhold = this.deps.service.hold();
     try {
       await this.inOrder(() => this.stopService('handover'));
       await this.deps.service.handOff();
@@ -716,6 +718,7 @@ export class HaController implements DutySource {
     } catch (err) {
       this.deps.log('warn', 'release-failed', { err: String(err) });
     } finally {
+      unhold();
       this.releasing = false;
       // Still on duty after all: `ensureServing` takes the work up again.
       if (this.phaseNow === 'handing-over') {

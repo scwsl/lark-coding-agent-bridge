@@ -226,6 +226,13 @@ describe('scheduled job runs', () => {
     expect(clear).not.toHaveBeenCalled();
   });
 
+  it('tells a slot nothing ran in from one that failed', async () => {
+    const reject = (code: string) => ({ ok: false, rejectReason: { code, userVisible: '稍后再试' } });
+    mocks.startRunFlow.mockResolvedValueOnce(reject('reconnect-in-progress')).mockResolvedValueOnce(reject('pool-full'));
+    expect(await runScheduledJob(makeDeps(), job())).toMatchObject({ ok: false, terminal: 'not_started' });
+    expect((await runScheduledJob(makeDeps(), job())).terminal).toBeUndefined();
+  });
+
   it('refuses to run when the creator lost access, without starting the agent', async () => {
     const deps = makeDeps();
     // Not the owner, not on any allowlist.

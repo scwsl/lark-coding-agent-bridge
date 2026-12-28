@@ -181,6 +181,9 @@ describe('双机值班', () => {
     host.service.fit = false;
     await until(world, () => standby.service.running, 5 * MIN);
     expect(host.service.stops).toEqual(['handover']);
+    // What falls due while it finishes up is left for the other machine; back on duty, nothing is held any more.
+    expect(host.service.heldAtStop).toEqual([true]);
+    expect(host.service.held).toBe(false);
     expect(standby.service.starts[0]).toMatchObject({ silent: false });
     expect(world.violations).toEqual([]);
   });

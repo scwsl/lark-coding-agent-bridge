@@ -1190,6 +1190,10 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       // Held back while it was unclear who is on duty, messages of the last seconds count as not seen.
       if (mode !== 'lost' && mode !== 'suspended' && channel.getConnectionStatus?.()?.state === 'connected') intake.closing();
       activeRuns.pauseNewRuns('bridge-disconnect');
+      // Whatever starts work by the clock stops with it: refused below, a job would be skipped, a one-time job lost.
+      scheduler?.stop();
+      autoResumer.stop();
+      kickoffs?.stop();
       if (mode === 'lost') {
         // What was queued and running here is the other machine's now.
         pending.cancelAll();
@@ -1215,10 +1219,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       // channel down and rebuilds it, and auto-leaving every meeting on a
       // reconnect would be surprising.
       meetingManager?.dispose();
-      scheduler?.stop();
-      autoResumer.stop();
       controls.autoResumer = undefined;
-      kickoffs?.stop();
       controls.scheduler = undefined;
       await dream?.dispose().catch((err: unknown) => log.fail('dream', err, { step: 'dispose' }));
       controls.dream = undefined;

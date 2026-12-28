@@ -196,6 +196,8 @@ export class FakeService implements DutyService {
   stopMs = 2_000;
   readonly starts: TakeoverInfo[] = [];
   readonly stops: StopMode[] = [];
+  /** Whether new work was held back when it was asked to stop. */
+  readonly heldAtStop: boolean[] = [];
   readonly events: HaEvent[] = [];
 
   constructor(
@@ -223,10 +225,10 @@ export class FakeService implements DutyService {
     this.starts.push(info);
   }
   async stop(mode: StopMode): Promise<void> {
+    this.heldAtStop.push(this.held);
     await this.wait(this.stopMs);
     this.running = false;
     this.frozen = false;
-    this.held = false;
     this.stops.push(mode);
     if (mode !== 'handover') this.active = 0;
   }
