@@ -90,6 +90,8 @@ const CREDENTIAL_COMMANDS: readonly string[] = [
   // Azure: the login's own token, vault secrets, and the keys of a resource.
   // Listing resources, and the names of a vault's secrets, stays open.
   String.raw`\bget-access-token\b|\blist-publishing-(?:credentials|profiles)\b|\bget-shared-keys\b|\b(?:list|show)-connection-strings?\b|\bgenerate-sas\b`,
+  // Signs the machine's account in or out.
+  String.raw`(?:^|[\s;|&(/])az\s+(?:login|logout)\b`,
   String.raw`\baz\b[^\n;|&]*\bsecret['"\s,]+(?:show|download|backup)\b`,
   String.raw`\baz\b[^\n;|&]*\b(?:keys['"\s,]+(?:list|show)|list-keys|credentials?['"\s,]+show|appsettings['"\s,]+list|connection-string['"\s,]+(?:list|show))\b`,
   String.raw`\baz\b[^\n;|&]*\brest\b[^\n;|&]*(?:[kK]eys|[cC]redentials?|[sS]ecrets?|[cC]onnection[sS]trings?|[sS]as)\b`,

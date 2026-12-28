@@ -246,10 +246,9 @@ function isPlainClone(words) {
 
 /** Read-only (or update-only) forms of git subcommands that can also write. */
 function isGitListing(sub, rest) {
-  const words = rest
-    .trim()
-    .split(/\s+/)
-    .filter((w) => w && !/^\d*[<>]/.test(w));
+  // `--contains $(git log … ` : the commit comes from another reading git command.
+  const from = rest.match(/^([^$`]*)\$\(\s*git\s+(?:log|rev-parse|rev-list|merge-base|describe)\s[^$`]*$/);
+  const words = shellWords(from ? `${from[1]}HEAD` : rest).map((w) => w.text);
   const plain = words.filter((w) => !w.startsWith('-'));
   switch (sub) {
     case 'remote':
@@ -773,6 +772,126 @@ function stripProseHeredocs(cmd) {
   return cmd.replace(HEREDOC, (whole, header) => (isDataSink(header) && PROSE_TARGET.test(header) ? header : whole));
 }
 
+// ── Reads from the root of the knowledge notes ─────────────────────────────
+// The notes tree is open by sub-path (`global/`, the chat's own directory …),
+// so `cat <root>/global/a.md` passes. The same read is often written from the
+// root (`cd <root>; cat global/a.md`), in a loop over names, or with the root
+// cut from the output. These are put in the plain form, or the one `cd` is
+// dropped when all that follows it reads open places; the usual checks then
+// decide. Anything not recognized stays as written and is refused as before.
+
+/** Whole words that mean what they say: no expansion of any kind. */
+function literalWord(raw) {
+  return /^(?:'[^']*'|"[^"\\]*")$/.test(raw) || /^[\p{L}\p{N}_./:@%+,=-]+$/u.test(raw);
+}
+
+/** `for f in a b; do cat $f.md; done` as `cat a.md; cat b.md`. */
+function unrollLoops(cmd) {
+  if (RUNS_TEXT.test(cmd) || runsOutput(cmd)) return cmd;
+  return cmd.replace(
+    /(^|[;\n][ \t]*)for[ \t]+([A-Za-z_]\w*)[ \t]+in((?:[ \t]+[\w./-]+)+)[ \t]*[;\n]\s*do\s+([\s\S]*?)[;\n]\s*done(?=\s|[;|&)]|$)/g,
+    (whole, lead, name, list, body) => {
+      const values = list.trim().split(/\s+/);
+      const use = new RegExp(`\\$(?:\\{${name}\\}|${name}(?![\\w]))`, 'g');
+      const names = cmd.match(new RegExp(`(?<![\\w])${name}(?![\\w])`, 'g'))?.length ?? 0;
+      const uses = body.match(use)?.length ?? 0;
+      // Set by the loop alone, used in its body alone.
+      if (LIVE_VARS.test(name) || names !== uses + 1 || values.length > 30) return whole;
+      if (/(?:^|[\s;])(?:do|for|while|until|break|continue)(?=[\s;]|$)/.test(body)) return whole;
+      return `${lead}${values.map((v) => body.replace(use, () => v)).join('; ')}`;
+    },
+  );
+}
+
+/** May the text after `cd <notes root>` run there: only reads, each naming an open sub-path. */
+function readsOpenNotes(text, root, cfg) {
+  const line = text.replace(/(?<=\s)(?:2>\s*\/dev\/null|2>&1)(?=\s|[;|&]|$)/g, '');
+  if (/`|\$[\w({'"]|(?:^|\s)#/.test(line)) return false;
+  const words = shellWords(line).map((w) => ({ ...w, raw: line.slice(w.start, w.end) }));
+  let at = 0;
+  for (const w of [...words, { start: line.length }]) {
+    if (!/^[\s;|&]*$/.test(line.slice(at, w.start))) return false;
+    at = w.end;
+  }
+  const open = (raw) => {
+    if (!/^[\w-]+(?:\/[\w.*-]+)*\/?$/.test(raw) || raw.includes('..')) return false;
+    const path = `${root}/${raw}`;
+    return inScope(resolve(path), cfg) && (cfg.rules ?? []).every((rule) => rule.bash !== 'any' || mentioned(path, rule) === null);
+  };
+  for (let i = 0; i < words.length; i++) {
+    const verb = words[i].raw;
+    const args = [];
+    while (i + 1 < words.length && !words[i + 1].first) args.push(words[++i]);
+    if (!notesReader(verb, args, open)) return false;
+  }
+  return true;
+}
+
+function notesReader(verb, args, open) {
+  if (verb === 'echo' || verb === 'kbq') return args.every((w) => literalWord(w.raw));
+  if (verb === 'cut') return args.length > 0 && args.every((w) => literalWord(w.raw) && /^-[cfd][^/]*$/.test(w.text));
+  if (verb === 'sort' || verb === 'uniq') return args.every((w) => /^-[urnVhc]+$/.test(w.raw));
+  const spec = {
+    cat: /^-[nbsA]+$/,
+    head: /^-(?:[nc]?\d+|[nc])$/,
+    tail: /^-(?:[nc]?\+?\d+|[nc])$/,
+    wc: /^-[lwcm]+$/,
+    ls: /^-[lathrS1]+$/,
+    sed: /^-n$/,
+    grep: /^-(?:[iInNlLcoEFPwxhHsrRqv]*(?:[ABCm]\d+|[ABme])?)$/,
+  }[verb];
+  if (!spec) return false;
+  let script = verb === 'grep' || verb === 'sed';
+  let places = 0;
+  let walks = verb === 'ls';
+  for (let i = 0; i < args.length; i++) {
+    const { raw, text } = args[i];
+    if (raw.startsWith('-')) {
+      if (verb === 'grep' && /^--include=/.test(text)) {
+        if (!/^--include=['"]?\*?[\w.-]+['"]?$/.test(raw)) return false;
+        continue;
+      }
+      if (!spec.test(raw)) return false;
+      if (verb === 'grep' && /[rR]/.test(raw)) walks = true;
+      if (verb === 'grep' && raw.endsWith('e')) {
+        if (!literalWord(args[++i]?.raw ?? '')) return false;
+        script = false;
+      } else if ((verb === 'grep' && /[ABm]$/.test(raw)) || (/^(?:head|tail)$/.test(verb) && /[nc]$/.test(raw))) {
+        if (!/^\+?\d+$/.test(args[++i]?.raw ?? '')) return false;
+      }
+    } else if (script) {
+      if (!literalWord(raw) || (verb === 'sed' && !/^\d+(?:,\d+)?p$/.test(text))) return false;
+      script = false;
+    } else {
+      if (!open(raw)) return false;
+      places++;
+    }
+  }
+  // Without a place, `ls` and `grep -r` take the directory they stand in.
+  return !script && (places > 0 || !walks);
+}
+
+/** `cmd` with its reads of open notes in the form the checks understand. */
+function plainNotesReads(cmd, cfg) {
+  const root = cfg.notesPattern && cmd.match(new RegExp(cfg.notesPattern))?.[0];
+  if (!root || !/^[\w./-]+$/.test(root) || root.includes('..')) return cmd;
+  const at = escapeRe(root);
+  const out = unrollLoops(cmd)
+    // `| sed "s#<root>/##"` only shortens what is printed.
+    .replace(new RegExp(`(\\|\\s*sed\\s+)(['"])s([#|,])\\^?${at}/?\\3\\3g?\\2(?=\\s*(?:[|;\\n]|$))`, 'g'), (_, sed) => `${sed}-n p`);
+  const enter = out.match(new RegExp(`(?:^|[;\\n]|&&)\\s*cd\\s+(['"]?)${at}/?\\1\\s*(?:;|&&|\\n)`));
+  if (!enter) return out;
+  const before = out.slice(0, enter.index);
+  // Nothing ahead may change what the words after it mean, or hold them as text.
+  if (/\(\)|\bfunction\b|\bPATH=|\bBASH_ENV=|<<|\\/.test(before) || RUNS_TEXT.test(before) || (before.match(/['"]/g)?.length ?? 0) % 2) return out;
+  const start = enter.index + enter[0].length;
+  const rest = out.slice(start);
+  const leave = rest.search(/(?:;|&&|\n)\s*cd\s+\//);
+  const inside = leave === -1 ? rest : rest.slice(0, leave);
+  if (!readsOpenNotes(inside, root, cfg)) return out;
+  return `${before}${enter[0].replace(root, () => '/tmp')}${out.slice(start)}`;
+}
+
 const SEGMENTS = /&&|\|\||;|\||\n/;
 
 /** A refusal: why, and optionally how to do the same read the open way. */
@@ -921,7 +1040,9 @@ function queryTools(cfg) {
 
 function decideBash(command, cfg, cwd, depth = 0) {
   const given = normalize(String(command ?? ''), cfg.home);
-  if (CONTROL.test(given) || CONTROL.test(unquoted(given))) {
+  // `launchctl list` only shows what is loaded.
+  const controls = [given, unquoted(given)].map((text) => text.replace(/\blaunchctl[ \t]+list\b/g, ' '));
+  if (controls.some((text) => CONTROL.test(text))) {
     return deny('这条命令会控制 bridge 进程（启停、重启或 launchd）');
   }
   // The SQL of a read-only query script is judged by the script. Only on the
@@ -933,14 +1054,15 @@ function decideBash(command, cfg, cwd, depth = 0) {
   // chats), prose in a heredoc is too.
   const told = (cfg.deniedContent ?? []).length > 0 ? full : stripProseHeredocs(full);
   const blanked = blankSearchPatterns(told);
-  const searched = runsOutput(blanked) ? full : blanked;
+  // `--auth-mode login` picks how a read signs in; it is not `az login`.
+  const searched = (runsOutput(blanked) ? full : blanked).replace(/(\s--auth-mode)\s+login\b/g, '$1=login');
   const forms = [searched, unquoted(searched), expandPlainVars(searched)];
   for (const re of cfg.deniedCommands ?? []) {
     const rule = new RegExp(re);
     const hit = forms.map((form) => rule.exec(form)).find(Boolean);
     if (hit) return deny('这条命令属于仅限主人的操作', deniedHint(hit[0], cfg));
   }
-  const cmd = quietQuotedRedirects(blankSearchPatterns(stripDataHeredocs(expandPlainVars(full))));
+  const cmd = quietQuotedRedirects(blankSearchPatterns(stripDataHeredocs(plainNotesReads(expandPlainVars(full), cfg))));
   const queryLine = (cfg.queryTools ?? []).some((tool) => cmd.includes(tool.path.split('/').pop()));
   const segments = cmd.split(SEGMENTS).filter((s) => s.trim());
   // Owner-only areas first, wherever they come in the command.
