@@ -7,7 +7,7 @@ import { Agreed } from './agreed';
 import { decide, mergeLines, mergeState, type Step, type Way } from './decide';
 import { datedName, RefusedError, TRASH, type SyncSide, type Taken, type Wanted } from './side';
 import { isBelow, isLink, sameEntry, type Changes, type Entry, type TreeSpec } from './tree';
-import { pack, single } from './wire';
+import { pack, single, unpack } from './wire';
 
 export interface SyncTree extends TreeSpec {
   /** Names the journal: unique, never reused for something else. */
@@ -573,9 +573,7 @@ export class SyncEngine {
         (!agreed || (ours[1] >= theirs[1] && !isLink(theirs))));
     const loses = oursWins ? theirs : ours;
     if (files && loses[0] > shared) {
-      const lost = await this.read(oursWins ? there : here, full, shared);
-      if (!lost.entry) return 1;
-      await this.put(join(CONFLICTS, datedName(full)), lost.data, lost.entry);
+      if (!(await this.keep(oursWins ? there : here, full, shared))) return 1;
       // The last lines of a cut-off conversation are kept, but nothing anyone has to look at.
       if (agreed && !grows) this.conflicts.add(`~/${full}`);
     }
@@ -587,9 +585,38 @@ export class SyncEngine {
     return oursWins ? this.copy([copy], here, there) : this.copy([copy], there, here);
   }
 
-  /** One file, or what follows the first `from` bytes. */
-  private async read(side: SyncSide, path: string, from = 0): Promise<{ entry: Entry | null; data: Buffer }> {
+  /** Puts what follows the first `from` bytes among the conflicts, a piece at a time: a log can be larger than memory should have to hold. `false`: the file is gone. */
+  private async keep(side: SyncSide, path: string, from: number): Promise<boolean> {
     const stream = await side.give([{ path, ...(from > 0 ? { from } : {}) }]);
+    this.underWay.add(stream);
+    let kept = false;
+    try {
+      await unpack(stream, async ({ entry, problem, from: start = 0 }, body) => {
+        if (problem) throw new Error(problem);
+        if (!entry) return;
+        const copy: Entry = [entry[0] - start, entry[1], entry[2]];
+        const packed = pack(
+          (async function* () {
+            yield { path: join(CONFLICTS, datedName(path)), entry: copy, body };
+          })(),
+        );
+        try {
+          await this.deps.here.take(packed, true);
+        } finally {
+          packed.destroy();
+        }
+        kept = true;
+      });
+    } finally {
+      this.underWay.delete(stream);
+      stream.destroy();
+    }
+    return kept;
+  }
+
+  /** The whole of one small file. */
+  private async read(side: SyncSide, path: string): Promise<{ entry: Entry | null; data: Buffer }> {
+    const stream = await side.give([{ path }]);
     this.underWay.add(stream);
     try {
       return await single(stream);

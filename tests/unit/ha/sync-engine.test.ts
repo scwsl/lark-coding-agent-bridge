@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Transform, type Readable } from 'node:stream';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { servePeer } from '../../../src/ha/peer-link';
 import { SyncEngine, type SyncDeps, type SyncTree } from '../../../src/ha/sync/engine';
 import { remoteSide, sideRoutes } from '../../../src/ha/sync/remote';
@@ -317,6 +317,25 @@ describe('files that either machine may change', () => {
       expect([get('A', 'notes/s.jsonl'), get('B', 'notes/s.jsonl')]).toEqual(['b'.repeat(9_500), 'b'.repeat(9_500)]);
       expect(kept('A', 'conflicts')).toEqual(['notes/s.jsonl']);
     });
+  });
+
+  it.each([['on this machine', 'B', 'A'], ['on the other one', 'A', 'B']] as const)('sets a large log %s aside without having all of it in memory', async (_, wins, loses) => {
+    const { engine, duty } = await setup();
+    put('A', 'notes/audit.jsonl', 'v1\n');
+    await engine.round();
+    const lost = `${loses.repeat(99)}\n`.repeat(60_000);
+    put(loses, 'notes/audit.jsonl', lost);
+    put(wins, 'notes/audit.jsonl', `${wins} was here later\n`);
+    if (wins === 'B') duty.here = false;
+    const concat = vi.spyOn(Buffer, 'concat');
+    await engine.round();
+    const largest = Math.max(0, ...concat.mock.results.map(({ value }) => (value as Buffer).length));
+    concat.mockRestore();
+    expect([get('A', 'notes/audit.jsonl'), get('B', 'notes/audit.jsonl')]).toEqual(Array(2).fill(`${wins} was here later\n`));
+    expect(largest).toBeLessThan(1_000_000);
+    const aside = readdirSync(abs('A', '.lark-channel/ha-conflicts'), { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(join(aside[0]!.parentPath, aside[0]!.name), 'utf8') === lost).toBe(true);
   });
 
   it('never replaces or removes what was written after it had looked', async () => {
