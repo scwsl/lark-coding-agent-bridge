@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
+import { writeFileAtomic } from '../../platform/atomic-write';
 import { AnsweredError } from '../peer-link';
 import { Agreed } from './agreed';
 import { decide, mergeLines, mergeState, type Step, type Way } from './decide';
@@ -349,11 +351,16 @@ export class SyncEngine {
     const path = pathOf(work);
     const [ours, theirs] = await Promise.all([single(await here.give([{ path }])), single(await there.give([{ path }]))]);
     if (!ours.entry || !theirs.entry) return;
-    const merged = mergeState(basename(path), ours.data.toString('utf8'), theirs.data.toString('utf8'), this.stateAt ?? 0);
+    // Until this machine is on duty again the copies stay different, and every change over there is merged anew.
+    const beforeFile = join(this.deps.dir, `merged-${path.replaceAll('/', '_')}`);
+    const before = await readFile(beforeFile, 'utf8').catch(() => undefined);
+    const text = theirs.data.toString('utf8');
+    const merged = mergeState(basename(path), ours.data.toString('utf8'), text, this.stateAt ?? 0, before);
     this.deps.log('info', 'state-merged', { path, added: merged !== undefined });
     await this.put(join(TRASH, datedName(path)), ours.data, ours.entry);
     // With what only we knew it is newer than theirs, and goes there once this machine is on duty.
     const [taken] = await this.put(path, merged === undefined ? theirs.data : Buffer.from(merged), theirs.entry, merged === undefined ? {} : { at: this.now() });
+    if (merged !== undefined) await writeFileAtomic(beforeFile, text);
     work.both.here.set(work.path, taken!.entry!);
     work.both.agreed.set(work.path, theirs.entry);
   }

@@ -51,13 +51,16 @@ const SLACK_MS = 5_000;
  * counts; what only we know about is added. `undefined`: theirs as it is.
  *
  * @param since when the copies were last the same (wall clock)
+ * @param before theirs as it was merged last time, if it was since then: what
+ *   ours has from there and theirs has no more, they deleted
  */
-export function mergeState(name: string, ours: string, theirs: string, since: number): string | undefined {
+export function mergeState(name: string, ours: string, theirs: string, since: number, before = '{}'): string | undefined {
   const newer = (value: unknown, field: string): boolean => Number((value as Json | null)?.[field] ?? 0) > since - SLACK_MS;
   /** Ours where it is newer than the copy and than theirs. */
-  const add = (mine: Json, others: Json, field: string): Json => {
+  const add = (mine: Json, others: Json, had: Json, field: string): Json => {
     const result = { ...others };
     for (const [key, value] of Object.entries(mine)) {
+      if (!(key in others) && Number((had[key] as Json | undefined)?.[field] ?? -1) >= Number((value as Json)[field] ?? 0)) continue;
       if (newer(value, field) && !(Number((others[key] as Json | undefined)?.[field] ?? 0) >= Number((value as Json)[field]))) result[key] = value;
     }
     return result;
@@ -73,14 +76,14 @@ export function mergeState(name: string, ours: string, theirs: string, since: nu
       return JSON.stringify({ ...others, taken: sorted, open: Object.keys(open).length > 0 ? open : undefined });
     }
     case 'sessions.json':
-      return JSON.stringify(add(JSON.parse(ours) as Json, JSON.parse(theirs) as Json, 'updatedAt'));
+      return JSON.stringify(add(JSON.parse(ours) as Json, JSON.parse(theirs) as Json, JSON.parse(before) as Json, 'updatedAt'));
     case 'sessions.json.catalog.json': {
       const byKey = (text: string): Json => Object.fromEntries((JSON.parse(text) as Json[]).map((item) => [`${item.key}`, item]));
-      return JSON.stringify(Object.values(add(byKey(ours), byKey(theirs), 'updatedAt')));
+      return JSON.stringify(Object.values(add(byKey(ours), byKey(theirs), before === '{}' ? {} : byKey(before), 'updatedAt')));
     }
     case 'jobs.json': {
       const [mine, others] = [JSON.parse(ours) as Json, JSON.parse(theirs) as Json];
-      return JSON.stringify({ ...others, jobs: add(mine.jobs as Json, others.jobs as Json, 'createdAt') });
+      return JSON.stringify({ ...others, jobs: add(mine.jobs as Json, others.jobs as Json, ((JSON.parse(before) as Json).jobs ?? {}) as Json, 'createdAt') });
     }
     default:
       return undefined;

@@ -701,6 +701,27 @@ describe("the bridge's state", () => {
     expect(has('A', 'state/kickoffs/k1.json')).toBe(false);
   });
 
+  it('does not bring back what the other machine deleted after its files were merged with these', async () => {
+    const { engine, make, duty } = await setup();
+    const files = (jobs: object, sessions: object) => ({ 'state/jobs.json': json({ jobs }), 'state/sessions.json': json(sessions) });
+    const write = (side: 'A' | 'B', what: Record<string, string>) => Object.entries(what).forEach(([path, text]) => put(side, path, text));
+    write('A', files({}, {}));
+    await engine.round();
+    const later = Date.now() + 60_000;
+    // The last moments here never got there.
+    write('A', files({ mine: { createdAt: later } }, { mine: { updatedAt: later }, both: { updatedAt: later } }));
+    Object.assign(duty, { here: false, there: true });
+    write('B', files({ once: { createdAt: later } }, { theirs: { updatedAt: later }, both: { updatedAt: later + 1 } }));
+    await engine.fetch();
+    expect(Object.keys(JSON.parse(get('A', 'state/jobs.json')).jobs).sort()).toEqual(['mine', 'once']);
+    // The one-time job has run there, the conversations were cleared. A restart in between makes no difference.
+    write('B', files({}, {}));
+    await engine.stop();
+    await make().fetch();
+    expect(JSON.parse(get('A', 'state/jobs.json'))).toEqual({ jobs: { mine: { createdAt: later } } });
+    expect(JSON.parse(get('A', 'state/sessions.json'))).toEqual({ mine: { updatedAt: later } });
+  });
+
   it('does not wait for files that cannot be copied, but for the machine itself it does', async () => {
     const { engine, make, duty, logged } = await setup();
     put('A', 'state/runs.json', '{}');
