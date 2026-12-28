@@ -112,3 +112,42 @@ describe('owner-only commands', () => {
     expect(stderr).not.toContain('命中的内容');
   });
 });
+
+describe('text written to a prose file stays unchecked only while nothing can run it', () => {
+  const push = ownerOnlyGuard({
+    larkChannelHome: LC,
+    deniedCommands: [String.raw`\bgit\s+push\b`],
+    workspace: WORKSPACE,
+    home: HOME,
+    root: bridgeRoot(),
+  });
+  const note = (rest: string) => `cat > n.md <<'EOF'\ngit push origin main\nEOF\n${rest}`;
+
+  it.each(['', 'cat n.md | head', 'python3 a.py --file n.md', 'mkdir -p d; mv n.md d/', "bash s.sh a; python3 -c 'print([1])'"])(
+    'allows it before: %s',
+    (rest) => expect(run(note(rest), push).code).toBe(0),
+  );
+
+  it.each([
+    'sh n.md',
+    'cat n.md | sh',
+    '. ./n.md',
+    'sh < n.md',
+    'bash *.md',
+    'F=n.md; bash $F',
+    'cp n.md x.sh && sh x.sh',
+    'cp n.md x.py; python3 x.py',
+    'mv n.md x; chmod +x x; ./x',
+  ])('refuses it before: %s', (rest) => expect(run(note(rest), push).code).toBe(2));
+});
+
+describe('a function takes data only when it hands it to nothing that runs it', () => {
+  const target = `${HOME}/.local/bin/y`;
+  it.each([
+    ['awk', `f(){ awk "$1"; }; f 'BEGIN{print "x" > "${target}"}'`],
+    ['a here-string to a shell', `f(){ sh <<< "$1"; }; f 'echo x > ${target}'`],
+    ['a variable', `f(){ X="$1"; awk "$X"; }; f 'BEGIN{print > "${target}"}'`],
+    ['a second definition', `f(){ echo "$1"; }; f(){ awk "$1"; }; f 'BEGIN{print > "${target}"}'`],
+    ['its own command line', `f(){ "$@"; }; f awk 'BEGIN{print > "${target}"}'`],
+  ])('refuses %s', (_name, command) => expect(run(command).code).toBe(2));
+});

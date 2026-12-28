@@ -713,6 +713,47 @@ function quietWord(raw) {
   return out;
 }
 
+/** Does `verb` take its arguments as data (`script` is its first plain one)? */
+function readsArguments(verb, script) {
+  return (
+    TAKES_DATA.test(verb) ||
+    SCRIPT_FILE.test(verb) ||
+    ((SHELLS.has(verb) || INTERPRETERS.test(verb)) && SCRIPT_FILE.test(script))
+  );
+}
+
+/** Functions of `line` that hand what they are given only to commands taking data. */
+function dataFunctions(line) {
+  const found = new Set();
+  for (const m of line.matchAll(/(?:^|[;\n{]|&&)\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/g)) {
+    const from = m.index + m[0].length;
+    const words = shellWords(line.slice(from));
+    const end = words.findIndex((w) => w.text === '}' && !w.raw);
+    if (end === -1 || /<<</.test(line.slice(from, from + words[end].start))) continue;
+    let ok = true;
+    for (let i = 0; i < end && ok; ) {
+      let stop = i + 1;
+      while (stop < end && !words[stop].first) stop++;
+      const command = words.slice(i, stop);
+      let j = 0;
+      while (j < command.length && (COMMAND_PREFIX.has(command[j].text) || /^[A-Za-z_]\w*=[^$]*$/.test(command[j].text))) j++;
+      if (command[j]?.text === 'timeout') {
+        j++;
+        while (j < command.length && /^(?:-\S+|[\d.]+[smhd]?)$/.test(command[j].text)) j++;
+      }
+      const verb = command[j]?.text ?? '';
+      const script = command.slice(j + 1).find((w) => !w.text.startsWith('-'))?.text ?? '';
+      const given = command.some((w) => /\$(?:\{?[!\d@*])/.test(w.text));
+      ok = !given || (!verb.startsWith('$') && readsArguments(base(verb), script));
+      i = stop;
+    }
+    // Named twice, the last one counts: trust it only if every one is fine.
+    if (ok) found.add(m[1]);
+    else return new Set();
+  }
+  return found;
+}
+
 /**
  * `cmd` with the `>` of quoted data blanked: in `prodq.sh … "ts > '2026'"` it
  * compares, it does not redirect. Anything that might run the text — `eval`,
@@ -733,7 +774,7 @@ function quietQuotedRedirects(cmd) {
   const restore = (text) => text.replace(/\u0000(\d+)\u0000/g, (_, n) => bodies[Number(n)]);
   // A comment does not continue on the next line, whatever it ends with.
   if (RUNS_TEXT.test(line) || runsOutput(line) || /(?:^|\s)#[^\n]*\\\n/.test(line)) return restore(line);
-  const functions = new Set([...line.matchAll(/(?:^|[;\n{]|&&)\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\)\s*\{/g)].map((m) => m[1]));
+  const functions = dataFunctions(line);
   const words = shellWords(line);
   let out = line;
   for (let i = 0; i < words.length; i++) {
@@ -750,11 +791,7 @@ function quietQuotedRedirects(cmd) {
     const verb = base(words[j]?.text);
     const args = words.slice(j + 1, stop);
     const script = args.find((w) => !w.text.startsWith('-'))?.text ?? '';
-    const takesData =
-      TAKES_DATA.test(verb) ||
-      functions.has(verb) ||
-      SCRIPT_FILE.test(verb) ||
-      ((SHELLS.has(verb) || INTERPRETERS.test(verb)) && SCRIPT_FILE.test(script));
+    const takesData = readsArguments(verb, script) || functions.has(verb);
     if (takesData) quiet.push(...args);
     for (const w of quiet) {
       out = out.slice(0, w.start) + quietWord(line.slice(w.start, w.end)) + out.slice(w.end);
@@ -767,9 +804,36 @@ function quietQuotedRedirects(cmd) {
 // then its text is checked as a script.
 const PROSE_TARGET = /(?:>{1,2}\s*|\btee\s+(?:-a\s+)?)(['"]?)[^\s'"<>;|&]+\.(?:md|txt|html)\1(?=\s|$)/;
 
+// A command that runs a file, or makes one runnable.
+const RUNS_FILE = /^(?:(?:ba|z|da|k|c|tc|fi)?sh|source|\.|eval|exec|xargs|parallel|chmod|env|python[\d.]*|node|ruby|perl|php|osascript)$/;
+const MOVES_FILE = /^(?:cp|mv|ln|install|ditto|rsync|dd|tar|link|tee)$/;
+
+/**
+ * Could the rest of the command run the prose file `name`: as input
+ * (`sh < n.md`), or under another name (`cp n.md x; sh x`, `F=n.md; sh $F`)?
+ * Run by its own name (`sh n.md`), it is checked as a script anyway.
+ */
+function proseMayRun(rest, name) {
+  const segments = rest
+    .replace(ANY_HEREDOC, (_whole, header) => header)
+    .split(SEGMENTS)
+    .map((text) => ({ text, verb: commandWords(text)[0] ?? '' }));
+  const runs = segments.filter(({ verb }) => RUNS_FILE.test(base(verb)) || /^(?:\.{0,2}\/|\$)/.test(verb));
+  if (runs.length === 0) return false;
+  if (segments.some(({ verb }) => MOVES_FILE.test(base(verb)))) return true;
+  if (new RegExp(`\\w=\\S*${escapeRe(name)}`).test(rest)) return true;
+  return runs.some(({ text, verb }) => /<(?![<(])/.test(text) || (/[*?[]/.test(text) && !INTERPRETERS.test(base(verb))));
+}
+
 /** `cmd` without the bodies of `cat > notes.md <<'EOF' … EOF`. */
 function stripProseHeredocs(cmd) {
-  return cmd.replace(HEREDOC, (whole, header) => (isDataSink(header) && PROSE_TARGET.test(header) ? header : whole));
+  return cmd.replace(HEREDOC, (whole, header, _quote, _tag, at) => {
+    const target = isDataSink(header) && PROSE_TARGET.exec(header)?.[0];
+    if (!target) return whole;
+    const name = target.replace(/['"]/g, '').split(/[\s/>]/).pop();
+    const rest = `${header.replace(/<<-?[ \t]*(['"])[A-Za-z_][\w-]*\1/, '')}${cmd.slice(at + whole.length)}`;
+    return proseMayRun(rest, name) ? whole : header;
+  });
 }
 
 // ── Reads from the root of the knowledge notes ─────────────────────────────
