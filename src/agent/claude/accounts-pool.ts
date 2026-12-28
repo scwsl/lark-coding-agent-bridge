@@ -10,7 +10,7 @@ import { defaultAccountsConfig, readAccountsConfig } from './accounts-config';
 import { type AccountQuotaState, type ClaudeAccountEntry, type ClaudeAccountsConfig, type ClaudeAccountsPaths, DEFAULT_ACCOUNT_ID, GRACE_LINE, type LineCap, type PickedAccount, type SwitchLines, UNKNOWN_RESET_MS, WINDOW_KINDS, WINDOW_LABELS, type WindowKind, accountSecretId, claudeAccountsPaths, graceMs, isPausedEntry } from './accounts-model';
 import { switchToAccount, withMain } from './accounts-config';
 import { type AccountWindowView, STICKY_MARGIN, switchScore, windowsKnown, withCap } from './accounts-score';
-import { AccountScheduler } from './accounts-scheduling';
+import { AccountScheduler, settledWrites } from './accounts-scheduling';
 import { type TaskSize, isBigSize, sizeRank } from './task-size';
 
 export interface ClaudeAccountPoolOptions {
@@ -566,6 +566,13 @@ export class ClaudeAccountPool {
   /** Wait for pending state writes (tests, shutdown). */
   async flush(): Promise<void> {
     await Promise.all([this.writing, this.scheduler.flush()]);
+  }
+
+  /** The state files may have been replaced from outside (the other machine of a pair was on duty): read them again. */
+  async reload(): Promise<void> {
+    await settledWrites(() => this.writing);
+    this.state = undefined;
+    await this.scheduler.reload();
   }
 
   private toPicked(entry: ClaudeAccountEntry): PickedAccount {

@@ -15,7 +15,7 @@ import { mkdirSync } from 'node:fs';
 import { type RunContext, pruneLegacyRunContexts, pruneRunContexts, writeRunContext } from '../core/run-context';
 import { entryTrackerFor } from './entry-tracker';
 import { dirname, join } from 'node:path';
-import { agentAccountName, startAgentWindowStagger } from '../agent/account';
+import { agentAccountName, reopenAccountState, startAgentWindowStagger } from '../agent/account';
 import { agentCapability } from '../agent/capability';
 import {
   modelLabel,
@@ -428,6 +428,9 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const usageLedger = deps.appPaths?.usageFile ? new UsageLedger(deps.appPaths.usageFile) : undefined;
   await usageLedger?.load();
   controls.usage = usageLedger;
+  const accountState = deps.appPaths?.profileDir
+    ? await reopenAccountState(controls.profileConfig, deps.appPaths.profileDir)
+    : undefined;
   // Cross-session memory + skills. Absent only in tests that omit appPaths,
   // where every run simply gets no knowledge block.
   const knowledge = deps.appPaths?.knowledgeDir
@@ -1287,6 +1290,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         autoResumer,
         runs,
         intake,
+        accountState,
       ];
       const [disconnectResult, ...flushResults] = await Promise.allSettled([
         channel.disconnect(),

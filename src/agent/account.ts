@@ -87,6 +87,21 @@ export function startAgentWindowStagger(
   return startWindowStagger({ pool: claudeAccountPool(profileDir) });
 }
 
+/**
+ * What the subscription accounts' quota state is kept in, read from disk
+ * anew: the pool outlives the bridge's turns on duty, and the other machine
+ * of a pair may have gone on with these files since.
+ */
+export async function reopenAccountState(
+  profileConfig: Pick<ProfileConfig, 'agentKind'>,
+  profileDir: string,
+): Promise<{ flush(): Promise<void> } | undefined> {
+  if (profileConfig.agentKind !== 'claude') return undefined;
+  const pool = claudeAccountPool(profileDir);
+  await pool.reload();
+  return pool;
+}
+
 /** Subscription accounts this machine has no login for (one of two machines sharing the list). */
 export function leaveOutAccounts(profileConfig: Pick<ProfileConfig, 'agentKind'>, profileDir: string, ids: readonly string[]): void {
   if (profileConfig.agentKind === 'claude') claudeAccountPool(profileDir).leaveOut(new Set(ids));

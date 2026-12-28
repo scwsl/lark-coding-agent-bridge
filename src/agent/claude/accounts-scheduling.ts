@@ -513,6 +513,12 @@ export class AccountScheduler {
     await this.writing;
   }
 
+  /** As {@link ClaudeAccountPool.reload}. */
+  async reload(): Promise<void> {
+    await settledWrites(() => this.writing);
+    this.state = undefined;
+  }
+
   private load(): SchedulingState {
     if (this.state) return this.state;
     try {
@@ -542,4 +548,12 @@ function sameWindow(a: WindowMark, b: WindowMark): boolean {
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+/** Until nothing is being written any more, whatever was queued while waiting included. */
+export async function settledWrites(writing: () => Promise<void>): Promise<void> {
+  for (let seen: Promise<void> | undefined; seen !== writing(); ) {
+    seen = writing();
+    await seen;
+  }
 }

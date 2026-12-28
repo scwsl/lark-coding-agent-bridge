@@ -170,6 +170,21 @@ describe('ClaudeAccountPool', () => {
     expect(pool.accounts().map((a) => a.id)).toEqual(['default']);
   });
 
+  it('goes on from what the other machine left once read again, without putting its own old state back', async () => {
+    const { pool, paths } = await poolWith(['b']);
+    const five = (usedPercent: number) => ({ windows: { five_hour: { usedPercent, resetsAt: NOW + HOUR } }, updatedAt: NOW });
+    const used = () => pool.status().map(({ state }) => state?.windows.five_hour?.usedPercent);
+    pool.observe('default', limit({ windows: [{ kind: 'five_hour', usedPercent: 10, resetsAt: NOW + HOUR }] }));
+    await pool.flush();
+    expect(used()).toEqual([10, undefined]);
+    await writeFile(paths.stateFile, JSON.stringify({ accounts: { default: five(95), b: five(20) } }));
+    await pool.reload();
+    expect(used()).toEqual([95, 20]);
+    pool.observe('b', limit({ windows: [{ kind: 'five_hour', usedPercent: 30, resetsAt: NOW + HOUR }] }));
+    await pool.flush();
+    expect(await readFile(paths.stateFile, 'utf8')).toContain('95');
+  });
+
   it('prefers the first account with room, skips a full or refused one, and returns once it resets', async () => {
     let now = NOW;
     const { pool } = await poolWith(['b', 'c'], { now: () => now });
