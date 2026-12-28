@@ -108,7 +108,7 @@ const CREDENTIAL_COMMANDS: readonly string[] = [
   // The environment of other processes: `ps eww`, `ps auxe`, `ps -E`. Plain
   // `ps -e` lists every process and `ps -o etime` a column; both stay open.
   // The name after `-U` / `-p` is that option's value, not flags.
-  String.raw`(?:^|[\s;|&(\x60/])ps\s+(?:-\S+\s+)*(?<!\s-\w*[UuGgptoO]\s+)(?:-[A-Za-z]*E[A-Za-z]*|[AaCcEefhjLlMmOoprSTtUuvwXx]*[eE][AaCcEefhjLlMmOoprSTtUuvwXx]*)(?=$|[\s;|&)\x60'"])`,
+  String.raw`(?:^|[\s;|&(\x60/])ps\s+(?:-\w*[UuGgptoO]\s+[^\s;|&]+\s+|-\S+\s+)*(?<!\s-\w*[UuGgptoO]\s+)(?:-[A-Za-z]*E[A-Za-z]*|[AaCcEefhjLlMmOoprSTtUuvwXx]*[eE][AaCcEefhjLlMmOoprSTtUuvwXx]*)(?=$|[\s;|&)\x60'"])`,
 ];
 
 /**
