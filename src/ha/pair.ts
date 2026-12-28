@@ -84,7 +84,6 @@ export class Pair {
   async stop(): Promise<void> {
     clearInterval(this.timer);
     await this.controller.shutdown();
-    this.tunnel?.stop();
-    await this.server?.close();
+    await Promise.all([this.tunnel?.stop(), this.server?.close()]);
   }
 }

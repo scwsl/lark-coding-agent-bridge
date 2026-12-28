@@ -207,6 +207,7 @@ export class Tunnel {
   async start(): Promise<void> {
     if (this.stopped) return;
     await this.onStart();
+    if (this.stopped) return;
     const startedAt = Date.now();
     const child = spawn(
       'ssh',
@@ -230,9 +231,15 @@ export class Tunnel {
     });
   }
 
-  stop(): void {
+  /** Resolves once ssh is gone: left behind, the next process would have to find and end it first. */
+  async stop(withinMs = 2_000): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
-    this.child?.kill('SIGTERM');
+    const { child } = this;
+    if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+    const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    child.kill('SIGTERM');
+    const timer = setTimeout(() => child.kill('SIGKILL'), withinMs);
+    await gone.finally(() => clearTimeout(timer));
   }
 }

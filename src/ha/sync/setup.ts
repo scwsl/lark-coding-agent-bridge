@@ -108,7 +108,7 @@ export class FileSync {
   async stop(): Promise<void> {
     clearInterval(this.sweeping);
     await this.engine?.stop();
-    this.tunnel?.stop();
+    await this.tunnel?.stop();
     this.here.close();
   }
 

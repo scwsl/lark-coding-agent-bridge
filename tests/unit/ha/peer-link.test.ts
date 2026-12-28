@@ -1,11 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { callPeer, sendToPeer } from '../../../src/ha/peer-link';
+import { callPeer, sendToPeer, Tunnel } from '../../../src/ha/peer-link';
 
 let dir: string;
 let socketPath: string;
@@ -43,5 +43,26 @@ it('sends files the same way', async () => {
   for (let i = 0; i < 3; i++) {
     await expect(sendToPeer(socketPath, 'sync/take', Readable.from(['x']))).resolves.toEqual({ ok: true });
     await pause();
+  }
+});
+
+it.each([
+  ['ends when asked to', 'echo x >&2; exec sleep 30', 1_500],
+  ['has to be killed', "trap '' TERM; echo x >&2; while :; do sleep 0.05; done", 5_000],
+])('has no tunnel left once it is stopped: one that %s', async (_, script, withinMs) => {
+  await writeFile(join(dir, 'ssh'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  const tunnel = new Tunnel({ ssh: 'user@standby', identity: '/none' }, []);
+  try {
+    await tunnel.start();
+    const pid = tunnel.pid!;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const at = performance.now();
+    await tunnel.stop(500);
+    expect(performance.now() - at).toBeLessThan(withinMs);
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  } finally {
+    process.env.PATH = path;
   }
 });
