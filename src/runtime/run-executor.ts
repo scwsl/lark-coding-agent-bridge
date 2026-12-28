@@ -664,6 +664,7 @@ function runCompatKey(opts: {
   compactWindowTokens?: number;
   subagentModel?: string;
   accountLineCap?: AgentRunOptions['accountLineCap'];
+  guard?: AgentRunOptions['guard'];
 }): string {
   return JSON.stringify([
     opts.gated ?? false,
@@ -680,6 +681,9 @@ function runCompatKey(opts: {
     opts.subagentModel ?? null,
     // The account was picked under the cap: an uncapped turn needs its own pick.
     opts.accountLineCap ?? null,
+    // The guard is fixed at spawn too: someone else's turn must never land in
+    // the owner's unguarded process (nor in one fenced for another person).
+    opts.guard ?? null,
   ]);
 }
 

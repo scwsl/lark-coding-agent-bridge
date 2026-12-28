@@ -3,6 +3,7 @@ import type { AgentAdapter, AgentEvent, AgentRun, AgentRunOptions } from '../../
 import { ActiveRuns } from '../../../src/runtime/active-runs';
 import { ProcessPool } from '../../../src/runtime/process-pool';
 import type { RunPolicyAllow } from '../../../src/policy/run-policy';
+import type { RunGuard } from '../../../src/policy/owner-guard';
 import { RunExecutor, type BackgroundTurn, type RunApprovalGates } from '../../../src/runtime/run-executor';
 import type { GateContext } from '../../../src/runtime/approvals';
 import type { UsageEntry } from '../../../src/runtime/usage-ledger';
@@ -339,6 +340,41 @@ describe('RunExecutor background tasks', () => {
     expect(live.stopped).toBe(true);
     expect(live.sent).toEqual([]);
     expect(h.agent.runs).toHaveLength(2);
+  });
+
+  it.each([
+    ['the owner, then someone else', undefined, 'guest', 2],
+    ['someone else, then the owner', 'guest', undefined, 2],
+    ['two people with different limits', 'guest', 'other', 2],
+    ['the same person twice', 'guest', 'guest', 1],
+  ] as const)('matches the guard before reusing a process: %s', async (_name, before, after, processes) => {
+    const h = harness();
+    const guard = (who: string | undefined): { guard?: RunGuard } =>
+      who
+        ? {
+            guard: {
+              home: '/h',
+              rules: [],
+              allowedRoots: [`/h/${who}`],
+              allowPatterns: [],
+              readDeny: [],
+              deniedTools: [],
+              deniedCommands: [],
+              hookScript: '/hook.mjs',
+            },
+          }
+        : {};
+    const first = await h.executor.submit({ scopeId: 'chat-1', policy: policy(), ...guard(before) });
+    const live = h.agent.runs[0]!;
+    live.emit({ type: 'system', sessionId: 'sess-1' }, { type: 'background', count: 1 }, done());
+    await collect(first.subscribe());
+    await until(() => h.activeRuns.isLingering('chat-1'));
+
+    await h.executor.submit({ scopeId: 'chat-1', policy: policy(), sessionId: 'sess-1', ...guard(after) });
+    expect(h.agent.runs).toHaveLength(processes);
+    expect(live.sent).toHaveLength(processes === 1 ? 1 : 0);
+    expect(h.agent.runs.at(-1)!.opts.guard).toEqual(guard(after).guard);
+    h.agent.runs.forEach((run) => run.exit());
   });
 
   it.each([
