@@ -861,6 +861,9 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     active: onDuty,
     wanted: ({ chatId, isDm, mentionsBot }) =>
       isDm || mentionsBot || !requireMentionForChat(controls.profileConfig, controls.cfg, chatId),
+    owed: ({ chatId, isDm, senderId, message }) =>
+      (isDm ? canUseDm(controls.profileConfig, controls, senderId) : canUseGroup(controls.profileConfig, controls, chatId, senderId)).ok &&
+      !isPinNoiseMessage(message),
     conversations: (from) =>
       recentConversations(
         {

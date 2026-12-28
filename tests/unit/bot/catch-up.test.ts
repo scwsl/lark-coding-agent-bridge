@@ -1,6 +1,7 @@
 import type { LarkChannel, RawMessageEvent } from '@larksuite/channel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CatchUp, judge, recentConversations, toEvent, type Conversation, type ListedMessage } from '../../../src/bot/catch-up';
+import { isPinNoiseMessage } from '../../../src/bot/pin-noise';
 import { IntakeLog } from '../../../src/bot/intake-log';
 import type { SessionStore } from '../../../src/session/store';
 
@@ -229,6 +230,25 @@ describe('CatchUp', () => {
     expect(feishu.sent[1]).toMatchObject({ to: 'oc_dm', replyTo: 'om_en' });
     expect(feishu.sent[1]?.text).toContain('I was offline');
     expect(intake.has('om_a') && intake.has('om_b') && intake.has('om_en')).toBe(true);
+  });
+
+  it('does not tell those it does not answer, nor about a message that asks nothing', async () => {
+    feishu.say('om_stranger', T0 + 5 * MIN, { thread_id: 'omt_1', root_id: 'om_root', text: '你好' });
+    feishu.say('om_bump', T0 + 6 * MIN, { text: '1' });
+    feishu.say('om_real', T0 + 7 * MIN, { thread_id: 'omt_2', root_id: 'om_root2', text: '查一下' });
+    conversations.push({ type: 'thread', id: 'omt_1' }, { type: 'thread', id: 'omt_2' });
+    away(T0 + 120 * MIN);
+    const senders: string[] = [];
+    await create({
+      owed: ({ senderId, message }) => {
+        senders.push(senderId);
+        return !isPinNoiseMessage(message) && message.content !== '你好';
+      },
+    }).pass();
+    expect(senders).toEqual(['ou_user', 'ou_user', 'ou_user']);
+    expect(feishu.sent).toHaveLength(1);
+    expect(feishu.sent[0]).toMatchObject({ replyTo: 'om_real' });
+    expect(intake.has('om_stranger') && intake.has('om_bump')).toBe(true);
   });
 
   it('never looks back further than a day', async () => {

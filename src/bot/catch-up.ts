@@ -1,10 +1,11 @@
-import type { ApiMessageItem, LarkChannel, RawMessageEvent } from '@larksuite/channel';
+import type { ApiMessageItem, LarkChannel, NormalizedMessage, RawMessageEvent } from '@larksuite/channel';
 import { detectLocale, formatMoment } from '../card/i18n';
 import { larkErrorCode } from '../core/lark-error';
 import { log } from '../core/logger';
 import type { SessionCatalog } from '../session/catalog';
 import type { SessionStore } from '../session/store';
 import { INTAKE_KEEP_MS, type IntakeLog } from './intake-log';
+import { isPinNoiseMessage } from './pin-noise';
 import { preExpandInteractive } from './quote';
 
 /**
@@ -58,6 +59,8 @@ export interface CatchUpDeps {
   conversations(from: number): Promise<Conversation[]>;
   /** Whether such a message is answered at all: in most groups only when it @s the bot. */
   wanted(msg: { chatId: string; isDm: boolean; mentionsBot: boolean }): boolean;
+  /** Whether its sender is told that it came too late: not someone the bot does not answer, nor about a message that asks nothing. */
+  owed?(msg: { chatId: string; isDm: boolean; senderId: string; message: Parameters<typeof isPinNoiseMessage>[0] }): boolean;
   /** Dual host: only the machine on duty reads back. */
   active?: () => boolean;
   now?: () => number;
@@ -244,10 +247,11 @@ export class CatchUp {
   }
 
   /** One notice for the messages of a conversation that came too late to act on. */
-  private async tell(items: ListedMessage[]): Promise<void> {
+  private async tell(late: ListedMessage[]): Promise<void> {
+    for (const { message_id } of late) if (message_id) this.deps.intake.settle(message_id, this.now());
+    const items = late.filter((item) => this.owed(item));
     const last = items.at(-1);
     if (!last?.message_id || !last.chat_id) return;
-    for (const { message_id } of items) if (message_id) this.deps.intake.settle(message_id, this.now());
     const at = formatMoment(created(items[0] ?? last));
     const text =
       detectLocale([last.body?.content ?? '']) === 'en'
@@ -259,6 +263,24 @@ export class CatchUp {
     } catch (err) {
       log.warn('catch-up', 'tell-failed', { chatId: last.chat_id, err: String(err) });
     }
+  }
+
+  private owed(item: ListedMessage): boolean {
+    if (!this.deps.owed) return true;
+    return this.deps.owed({
+      chatId: item.chat_id ?? '',
+      isDm: item.chat_type === 'p2p',
+      senderId: item.sender?.id ?? '',
+      message: {
+        content: textIn(item),
+        rawContentType: item.msg_type ?? '',
+        resources: [],
+        mentions: (item.mentions ?? []).map((m) => ({ key: m.key ?? '', ...(m.name ? { name: m.name } : {}) })) as NormalizedMessage['mentions'],
+        ...(item.parent_id ? { replyToMessageId: item.parent_id } : {}),
+        ...(item.root_id ? { rootId: item.root_id } : {}),
+        ...(item.thread_id ? { threadId: item.thread_id } : {}),
+      },
+    });
   }
 
   /** Messages of one conversation created at or after `from`, newest first. */
@@ -342,6 +364,16 @@ export function toEvent(item: ListedMessage): RawMessageEvent {
 /** The list API gives a plain id where events have an object. */
 const mentionId = ({ id }: NonNullable<ListedMessage['mentions']>[number]): string | undefined =>
   typeof id === 'string' ? id : id?.open_id;
+
+/** What a plain text message says; empty for any other kind. */
+function textIn(item: ListedMessage): string {
+  try {
+    const { text } = JSON.parse(item.body?.content ?? '') as { text?: unknown };
+    return typeof text === 'string' ? text : '';
+  } catch {
+    return '';
+  }
+}
 
 function created(item: ListedMessage): number {
   const ms = Number.parseInt(String(item.create_time ?? ''), 10);
