@@ -11,13 +11,15 @@ import type { Trip } from './sent';
 export interface RunRules {
   /** Without it a run goes to the other machine only when asked for by name, and stays there with its conversation. */
   auto: boolean;
-  /** So many runs at work on this machine, and a new conversation goes to the other one. */
+  /** So many runs at work on this machine, and it is full: a new conversation goes to the other one. */
   busy: number;
   /** The other machine gets no more than this at a time. */
   max: number;
   /** Words that tell of something only this machine has. */
   here: string[];
-  /** Words that tell of long work: rather over there. */
+  /** Words that tell of work this machine does better, e.g. for its network: only goes over when this one is full. */
+  first?: string[];
+  /** Words that tell of work for the other machine, even with nothing going on here. */
   there: string[];
   /** What to know when a conversation comes back, e.g. how to get at code that was not committed over there. */
   note?: string;
@@ -44,14 +46,31 @@ export function decide(rules: RunRules, { placement, was, why, here, there }: Si
     return not ? { to: 'here', note: `从机现在接不了（${not}），这条在主机处理` } : { to: 'there' };
   }
   if (placement.wanted === 'here') return { to: 'here' };
-  const text = placement.text.toLowerCase();
-  const tellsOf = (words: readonly string[]): boolean => words.some((word) => text.includes(word.toLowerCase()));
+  const room = here < rules.busy;
+  const kind = kindOf(rules, placement.text);
   if (was === 'there') {
     if (why) return { to: 'here', note: `从机现在接不了（${why}），改在主机处理` };
-    return tellsOf(rules.here) ? { to: 'here', note: '这条要用主机上才有的资源，改在主机处理' } : { to: 'there' };
+    if (kind === 'here') return { to: 'here', note: '这条要用主机上才有的资源，改在主机处理' };
+    return kind === 'first' && room ? { to: 'here', note: '排查和查数在主机上更快，改在主机处理' } : { to: 'there' };
   }
-  if (was === 'here' || !rules.auto || why || full || tellsOf(rules.here)) return { to: 'here' };
-  return { to: tellsOf(rules.there) || here >= rules.busy ? 'there' : 'here' };
+  if (was === 'here' || !rules.auto || why || full || kind === 'here') return { to: 'here' };
+  if (!room) return { to: 'there' };
+  return { to: kind === 'there' ? 'there' : 'here' };
+}
+
+/**
+ * The first line says what is wanted; what follows is often background (a
+ * task handed over with its findings, paths, forwarded messages) and only
+ * counts when the first line tells nothing.
+ */
+function kindOf(rules: RunRules, text: string): 'here' | 'first' | 'there' | undefined {
+  const whole = text.trim().toLowerCase();
+  for (const part of [whole.split('\n', 1)[0]!, whole]) {
+    for (const kind of ['here', 'first', 'there'] as const) {
+      if (rules[kind]?.some((word) => part.includes(word.toLowerCase()))) return kind;
+    }
+  }
+  return undefined;
 }
 
 /** A conversation not heard of for this long: where it was does not matter any more. */

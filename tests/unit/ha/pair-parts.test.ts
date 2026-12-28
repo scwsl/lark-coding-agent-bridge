@@ -37,10 +37,10 @@ describe('ha.json', () => {
     expect(parseHaConfig(primary)).not.toHaveProperty('runs');
     expect(parseHaConfig({ ...primary, runs: {} })?.runs).toEqual({ auto: false, busy: 2, max: 4, here: [], there: [] });
     expect(parseHaConfig({ ...primary, runs: { note: '先取代码' } })?.runs?.note).toBe('先取代码');
-    expect(parseHaConfig({ ...primary, runs: { auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'] } })?.runs).toEqual({
-      auto: true, busy: 1, max: 6, here: ['X'], there: ['/build'],
+    expect(parseHaConfig({ ...primary, runs: { auto: true, busy: 1, max: 6, here: ['X'], first: ['Y'], there: ['/build'] } })?.runs).toEqual({
+      auto: true, busy: 1, max: 6, here: ['X'], first: ['Y'], there: ['/build'],
     });
-    for (const runs of [{ auto: 'yes' }, { busy: 0 }, { max: 1.5 }, { here: 'X' }, [], 'on']) {
+    for (const runs of [{ auto: 'yes' }, { busy: 0 }, { max: 1.5 }, { here: 'X' }, { first: 'X' }, [], 'on']) {
       expect(() => parseHaConfig({ ...primary, runs }), JSON.stringify(runs)).toThrow(/ha\.json/);
     }
     const { peer: _, ...rest } = primary;

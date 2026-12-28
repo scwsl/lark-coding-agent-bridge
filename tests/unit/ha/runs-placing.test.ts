@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunOptions } from '../../../src/agent/types';
 import { decide, Placements, Placing, Staying, type RunRules, type Situation } from '../../../src/ha/runs/placing';
 
-const rules: RunRules = { auto: true, busy: 2, max: 4, here: ['桌面', 'EFK'], there: ['/big'] };
+const rules: RunRules = { auto: true, busy: 2, max: 4, here: ['桌面', 'EFK'], first: ['排查'], there: ['/big'] };
 const idle = { here: 0, there: 0 };
 const says = (text: string, wanted?: 'here' | 'there') => ({ placement: { text, ...(wanted ? { wanted } : {}) } });
 
@@ -17,6 +17,13 @@ describe('which machine', () => {
     ['…unless it is about something only this machine has', { ...says('查一下 efk'), here: 2 }, {}, 'here'],
     ['…or the other one has enough to do', { ...says('hi'), here: 2, there: 4 }, {}, 'here'],
     ['…or takes nothing', { ...says('hi'), here: 2, why: '联系不上从机' }, {}, 'here'],
+    ['work this machine does better: here', { ...says('排查一下'), here: 1 }, {}, 'here'],
+    ['…even if it has to do with work for the other one', says('排查 /big'), {}, 'here'],
+    ['…but there when this one is full', { ...says('排查一下'), here: 2 }, {}, 'there'],
+    ['the first line counts before the background below it', says('/big ABC-1\n背景：桌面，EFK，排查'), {}, 'there'],
+    ['…and the rest when it tells nothing', says('https://x/ABC-1\n看下 EFK'), {}, 'here'],
+    ['one of the other machine stays while this one is full, even for what is done better here', { ...says('排查一下'), was: 'there', here: 2 }, {}, 'there'],
+    ['…or for the background of its own work', { ...says('/big 看护\n排查过'), was: 'there' }, {}, 'there'],
     ['long work: there', says('/big thing'), {}, 'there'],
     ['long work, but nothing goes by itself', { ...says('/big thing'), here: 5 }, { auto: false }, 'here'],
     ['a conversation of this machine stays', { ...says('/big thing'), here: 5, was: 'here' }, {}, 'here'],
@@ -33,6 +40,7 @@ describe('which machine', () => {
     expect(decide(rules, { ...idle, ...says('x', 'there'), there: 4 }).note).toContain('已经有 4 个任务');
     expect(decide(rules, { ...idle, ...says('x'), was: 'there', why: '联系不上从机' })).toMatchObject({ to: 'here', note: expect.any(String) });
     expect(decide(rules, { ...idle, ...says('打开桌面'), was: 'there' })).toMatchObject({ to: 'here', note: expect.any(String) });
+    expect(decide(rules, { ...idle, ...says('排查一下'), was: 'there' })).toMatchObject({ to: 'here', note: expect.stringContaining('主机上更快') });
   });
 });
 

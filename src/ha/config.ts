@@ -98,6 +98,7 @@ function runRules(value: Record<string, unknown>): RunRules {
     busy: count('busy', 2),
     max: count('max', 4),
     here: strings(value.here, 'runs.here'),
+    ...(value.first === undefined ? {} : { first: strings(value.first, 'runs.first') }),
     there: strings(value.there, 'runs.there'),
     ...optional(value, 'note'),
   };
