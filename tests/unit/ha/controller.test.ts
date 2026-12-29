@@ -227,7 +227,7 @@ describe('双机值班', () => {
     await until(world, () => host.service.running, MIN);
   });
 
-  it('waits for running tasks before handing back, holds new ones after ten minutes, interrupts after thirty', async () => {
+  it('waits for running tasks before handing back, holds new ones after ten minutes, interrupts five minutes later', async () => {
     const { world, host, standby } = await settled();
     host.online = false;
     await until(world, () => standby.service.running, 5 * MIN);
@@ -239,7 +239,7 @@ describe('双机值班', () => {
     await world.run(2 * MIN);
     expect(standby.service.held).toBe(true);
     expect(world.onDuty()).toEqual(['standby']);
-    await until(world, () => host.service.running, 21 * MIN);
+    await until(world, () => host.service.running, 6 * MIN);
     expect(standby.service.stops).toEqual(['handover']);
     expect(world.violations).toEqual([]);
   });

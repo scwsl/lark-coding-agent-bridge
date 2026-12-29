@@ -121,6 +121,11 @@ export function mayStartWork(): boolean {
   return holds.size === 0 && onDuty();
 }
 
+/** 换班中: still on duty and taking messages in, but what they ask for is started by the other machine. */
+export function handingOver(): boolean {
+  return holds.size > 0 && onDuty();
+}
+
 /** Thrown by outbound calls of a machine that is no longer on duty. */
 export class NotOnDutyError extends Error {
   constructor(what: string) {

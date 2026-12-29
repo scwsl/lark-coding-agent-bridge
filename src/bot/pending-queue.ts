@@ -1,6 +1,6 @@
 import type { NormalizedMessage } from '@larksuite/channel';
 import { log } from '../core/logger';
-import { mayStartWork } from '../runtime/duty';
+import { handingOver, mayStartWork } from '../runtime/duty';
 
 /** Dual host: how often a due batch looks again while nothing may start here. */
 const HELD_RECHECK_MS = 1_000;
@@ -8,11 +8,15 @@ const HELD_RECHECK_MS = 1_000;
 interface PendingEntry {
   messages: NormalizedMessage[];
   timer?: NodeJS.Timeout;
+  /** `onHeld` was called for it. */
+  told?: boolean;
 }
 
 export type FlushHandler = (scope: string, batch: NormalizedMessage[]) => void;
 /** Called with a scope's full queued list whenever it changes ([] once it is gone). */
 export type ChangeHandler = (scope: string, messages: readonly NormalizedMessage[]) => void;
+/** Called once for a due batch that has to wait for the machines to change over. */
+export type HeldHandler = (scope: string, messages: readonly NormalizedMessage[]) => void;
 
 /**
  * Per-scope debounce queue. `scope` is the session scope string (typically
@@ -32,11 +36,13 @@ export class PendingQueue {
   private readonly delayMs: number;
   private readonly onFlush: FlushHandler;
   private readonly onChange: ChangeHandler | undefined;
+  private readonly onHeld: HeldHandler | undefined;
 
-  constructor(delayMs: number, onFlush: FlushHandler, onChange?: ChangeHandler) {
+  constructor(delayMs: number, onFlush: FlushHandler, onChange?: ChangeHandler, onHeld?: HeldHandler) {
     this.delayMs = delayMs;
     this.onFlush = onFlush;
     this.onChange = onChange;
+    this.onHeld = onHeld;
   }
 
   push(scope: string, msg: NormalizedMessage): number {
@@ -169,6 +175,10 @@ export class PendingQueue {
     if (!entry) return;
     if (!mayStartWork()) {
       entry.timer = setTimeout(() => this.flush(scope), HELD_RECHECK_MS);
+      if (!entry.told && handingOver()) {
+        entry.told = true;
+        this.onHeld?.(scope, entry.messages);
+      }
       return;
     }
     this.map.delete(scope);

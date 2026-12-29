@@ -212,6 +212,7 @@ import {
   topicRunText,
 } from './topic-prefix';
 import { claimQuotedForTopic, claimedTopicFor, FORWARD_NOTE_HOLD_MS, holdsForNote } from './topic-claims';
+import { tellHandover } from './handover-notice';
 import { adoptCardStream, holdTopicOpener, releaseTopicOpener, takeTopicOpener, topicOpenedNoticeCard } from './topic-opener';
 import {
   addDoneReaction,
@@ -787,7 +788,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
         log.info('flush', 'end');
       }
     });
-  }, (scope, messages) => pendingStore?.set(scope, messages));
+  }, (scope, messages) => pendingStore?.set(scope, messages), (scope, messages) => void tellHandover(channel, scope, messages));
 
   // The console's tasks panel reads live runs / queue depth and issues the
   // same interrupt the IM /stop command uses. Late-bound like `meeting`

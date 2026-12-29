@@ -99,7 +99,7 @@ export const DEFAULT_INTERVALS: HaIntervals = {
   stableMs: [300_000, 900_000, 3_600_000],
   flapWindowMs: 6 * 3_600_000,
   drainMs: 600_000,
-  drainMaxMs: 1_800_000,
+  drainMaxMs: 900_000,
   handoverAbandonedMs: 90_000,
   unfitMs: 120_000,
 };

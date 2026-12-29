@@ -40,16 +40,21 @@ export function topicOpenedNoticeCard(opener: HeldOpener): object {
   return renderTopicOpenedNotice(opener.title, opener.fallbackText);
 }
 
-/** Turn an opener no run took over into the plain notice. No-op once taken. */
-export async function releaseTopicOpener(channel: Pick<LarkChannel, 'updateCard'>, scope: string): Promise<void> {
+/**
+ * Turn an opener no run took over into the plain notice, or into `text`.
+ * Resolves true when the card now says so; no-op once taken.
+ */
+export async function releaseTopicOpener(channel: Pick<LarkChannel, 'updateCard'>, scope: string, text?: string): Promise<boolean> {
   const opener = held.get(scope);
-  if (!opener) return;
+  if (!opener) return false;
   held.delete(scope);
   try {
-    await channel.updateCard(opener.messageId, topicOpenedNoticeCard(opener));
+    await channel.updateCard(opener.messageId, topicOpenedNoticeCard(text ? { ...opener, fallbackText: text } : opener));
     log.info('topic-prefix', 'opener-released', { scope, msgId: opener.messageId });
+    return true;
   } catch (err) {
     log.warn('topic-prefix', 'opener-release-failed', { scope, msgId: opener.messageId, err: String(err) });
+    return false;
   }
 }
 
