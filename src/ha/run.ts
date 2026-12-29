@@ -122,6 +122,7 @@ export async function runPair(
             const { ok, reason } = health.current();
             return ok ? undefined : (reason ?? '从机状态不正常');
           },
+          full: () => health.crowded(),
           ...times,
         })
       : undefined;

@@ -17,6 +17,9 @@ describe('which machine', () => {
     ['…unless it is about something only this machine has', { ...says('查一下 efk'), here: 2 }, {}, 'here'],
     ['…or the other one has enough to do', { ...says('hi'), here: 2, there: 4 }, {}, 'here'],
     ['…or takes nothing', { ...says('hi'), here: 2, why: '联系不上从机' }, {}, 'here'],
+    ['…or has no room for more', { ...says('hi'), here: 2, full: '磁盘' }, {}, 'here'],
+    ['…not even for long work', { ...says('/big thing'), full: '磁盘' }, {}, 'here'],
+    ['…but what is there goes on there', { ...says('go on'), was: 'there', full: '磁盘' }, {}, 'there'],
     ['work this machine does better: here', { ...says('排查一下'), here: 1 }, {}, 'here'],
     ['…even if it has to do with work for the other one', says('排查 /big'), {}, 'here'],
     ['…but there when this one is full', { ...says('排查一下'), here: 2 }, {}, 'there'],
@@ -38,6 +41,7 @@ describe('which machine', () => {
   it('says so when it is not where the user has reason to expect it', () => {
     expect(decide(rules, { ...idle, ...says('x', 'there'), why: '联系不上从机' }).note).toContain('联系不上从机');
     expect(decide(rules, { ...idle, ...says('x', 'there'), there: 4 }).note).toContain('已经有 4 个任务');
+    expect(decide(rules, { ...idle, ...says('x', 'there'), full: '那边磁盘只剩 9 GB' }).note).toContain('磁盘只剩 9 GB');
     expect(decide(rules, { ...idle, ...says('x'), was: 'there', why: '联系不上从机' })).toMatchObject({ to: 'here', note: expect.any(String) });
     expect(decide(rules, { ...idle, ...says('打开桌面'), was: 'there' })).toMatchObject({ to: 'here', note: expect.any(String) });
     expect(decide(rules, { ...idle, ...says('排查一下'), was: 'there' })).toMatchObject({ to: 'here', note: expect.stringContaining('主机上更快') });
@@ -49,14 +53,14 @@ describe('placing', () => {
   beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'placing-'))));
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  function setup(changed: { rules?: Partial<RunRules>; why?: string; active?: number; hurry?: () => Promise<void> } = {}) {
+  function setup(changed: { rules?: Partial<RunRules>; why?: string; full?: string; active?: number; hurry?: () => Promise<void> } = {}) {
     const log: string[] = [];
     const placements = new Placements(join(dir, 'p.json'));
     const trips: object[] = [];
     const there = { without: () => new Set<string>(), suffix: () => '', spawn: () => { throw new Error('unused'); } };
     const placing = new Placing({
       rules: { ...rules, ...changed.rules },
-      sent: { why: () => changed.why, count: 0, settled: async (id) => void log.push(`settled ${id}`), place: (trip) => {
+      sent: { why: () => changed.why, full: () => changed.full, count: 0, settled: async (id) => void log.push(`settled ${id}`), place: (trip) => {
         trips.push(trip);
         return there;
       } },
@@ -78,6 +82,12 @@ describe('placing', () => {
     expect(await place(says('/big'))).toEqual({ there });
     expect(trips).toEqual([{ moved: false, away: false }]);
     expect(log).toEqual(['push session new,/ws,media']);
+  });
+
+  it('no room over there: here', async () => {
+    const { log, place } = setup({ full: '磁盘' });
+    expect(await place(says('/big'))).toEqual({});
+    expect(log).toEqual([]);
   });
 
   it('files do not get there in time: here, and said only if it was asked for', async () => {

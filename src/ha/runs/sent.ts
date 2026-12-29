@@ -85,7 +85,7 @@ export class SentRuns {
   private seq = 0;
   private echo: Moment | undefined;
   private heardAt: Moment | undefined;
-  private peer: { why?: string; accounts: ReadonlySet<string> } | undefined;
+  private peer: { why?: string; full?: string; accounts: ReadonlySet<string> } | undefined;
   private timer: NodeJS.Timeout | undefined;
   private keeping = false;
 
@@ -111,6 +111,11 @@ export class SentRuns {
   why(): string | undefined {
     if (!this.heardAt || elapsedAtMost(this.clock, this.heardAt) > this.times.freshMs) return '联系不上从机';
     return this.peer?.why;
+  }
+
+  /** Why no new conversation should go there. */
+  full(): string | undefined {
+    return this.peer?.full;
   }
 
   /** The other machine is logged in to it. */
@@ -189,8 +194,11 @@ export class SentRuns {
     try {
       const runs = Object.fromEntries([...this.wanted].map(([id, run]) => [id, run.arrived]));
       const answer = await this.ask<KeepAnswered>('runs/keep', { runs });
-      if (this.peer?.why !== answer.why || !this.peer) log.info('ha', 'runs-peer', { why: answer.why ?? null, accounts: answer.accounts.length });
-      this.peer = { ...(answer.why ? { why: answer.why } : {}), accounts: new Set(answer.accounts) };
+      const { why, full } = answer;
+      if (!this.peer || this.peer.why !== why || !this.peer.full !== !full) {
+        log.info('ha', 'runs-peer', { why: why ?? null, ...(full ? { full } : {}), accounts: answer.accounts.length });
+      }
+      this.peer = { ...(why ? { why } : {}), ...(full ? { full } : {}), accounts: new Set(answer.accounts) };
       for (const id of left) if (!answer.runs.includes(id)) this.leftovers.delete(id);
     } catch (err) {
       // Reached, but not of use: an older version, or one that has seen a newer process of ours.

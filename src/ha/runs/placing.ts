@@ -32,15 +32,17 @@ export interface Situation {
   was?: 'here' | 'there';
   /** Why the other machine takes nothing. */
   why?: string;
+  /** Why it takes no new conversations. */
+  full?: string;
   /** How many runs are at work on this machine, and on the other one. */
   here: number;
   there: number;
 }
 
 /** `note`: shown to the user, who would otherwise wonder. */
-export function decide(rules: RunRules, { placement, was, why, here, there }: Situation): { to: 'here' | 'there'; note?: string } {
+export function decide(rules: RunRules, { placement, was, why, full: crowded, here, there }: Situation): { to: 'here' | 'there'; note?: string } {
   if (!placement) return { to: 'here' };
-  const full = there >= rules.max ? `那边已经有 ${there} 个任务` : undefined;
+  const full = there >= rules.max ? `那边已经有 ${there} 个任务` : crowded;
   if (placement.wanted === 'there') {
     const not = why ?? (was === 'there' ? undefined : full);
     return not ? { to: 'here', note: `从机现在接不了（${not}），这条在主机处理` } : { to: 'there' };
@@ -156,6 +158,7 @@ export interface PlacingDeps {
   rules: RunRules;
   sent: {
     why(): string | undefined;
+    full(): string | undefined;
     readonly count: number;
     settled(sessionId: string): Promise<void>;
     place(trip: Pick<Trip, 'moved' | 'away'>): RemotePlace;
@@ -194,11 +197,13 @@ export class Placing implements ClaudeElsewhere {
     // Somebody else's run is held to its limits by this machine; a run of the owner has none.
     const placement = opts.guard || opts.approvals ? undefined : opts.placement;
     const why = cwd && this.deps.covers(cwd) ? sent.why() : '工作目录没有同步';
+    const full = sent.full();
     const there = sent.count + this.leaving;
     const decision = decide(rules, {
       ...(placement ? { placement } : {}),
       ...(was ? { was } : {}),
       ...(why ? { why } : {}),
+      ...(full ? { full } : {}),
       here: Math.max(0, this.deps.active() - sent.count),
       there,
     });

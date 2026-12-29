@@ -35,7 +35,7 @@ function setup(overrides: Partial<SentRunsDeps> = {}, knowledgeSocket?: string) 
     link.up = false;
     for (const stream of streams) stream.destroy(new Error('connection lost'));
   };
-  const machine = { hosted: undefined as unknown as HostedRuns };
+  const machine = { hosted: undefined as unknown as HostedRuns, full: undefined as string | undefined };
   const boot = () => {
     machine.hosted = new HostedRuns({
       spawn: async (opts, account, _identity, moved) => {
@@ -46,6 +46,7 @@ function setup(overrides: Partial<SentRunsDeps> = {}, knowledgeSocket?: string) 
       },
       accounts: async () => ['one', 'two'],
       why: () => undefined,
+      full: () => machine.full,
       writeContext: () => undefined,
       ...(knowledgeSocket ? { knowledgeSocket } : {}),
       times: { hostedMs: 240, freshMs: 100, tickMs: 5, aliveMs: 10, goneMs: 100 },
@@ -424,5 +425,16 @@ describe('派到从机的任务', () => {
     await ready();
     cut();
     await eventually('out of touch', () => sent.why() === '联系不上从机');
+  });
+
+  it('knows that the other machine has no room for more, and still goes on with what is there', async () => {
+    const { sent, machine, ready } = setup();
+    await ready();
+    expect(sent.full()).toBeUndefined();
+    machine.full = '磁盘只剩 9 GB';
+    await eventually('full', () => sent.full() === '磁盘只剩 9 GB');
+    expect(sent.why()).toBeUndefined();
+    machine.full = undefined;
+    await eventually('room again', () => sent.full() === undefined);
   });
 });

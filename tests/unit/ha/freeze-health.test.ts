@@ -80,6 +80,10 @@ describe('Health', () => {
     free = 10;
     await health.check();
     expect(health.current().ok).toBe(true);
+    expect(health.crowded()).toBe('那边磁盘只剩 10 GB');
+    free = 20;
+    await health.check();
+    expect(health.crowded()).toBeUndefined();
   });
 
   it('gives up on the model only after several failures in a row, and not while offline altogether', async () => {

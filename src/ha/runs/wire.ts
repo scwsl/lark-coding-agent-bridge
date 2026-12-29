@@ -62,6 +62,8 @@ export interface KeepAsked extends Asked {
 export interface KeepAnswered extends Stamped {
   /** Why no run would be taken right now. */
   why?: string;
+  /** Why no new conversation should come, while those that are there go on. */
+  full?: string;
   /** Accounts this machine is logged in to. */
   accounts: string[];
   /** Processes still running. */

@@ -88,9 +88,11 @@ export function hostRuns(opts: {
   /** What the agents are told about this machine. */
   note?: string;
   why: () => string | undefined;
+  /** Why it takes no new conversations, while those it has go on. */
+  full?: () => string | undefined;
   times?: RunTimes;
 }): HostedRuns | undefined {
-  const { appPaths, profileConfig, note, why, times } = opts;
+  const { appPaths, profileConfig, note, why, full, times } = opts;
   const agent = createRuntimeAgent(profileConfig, appPaths);
   if (!(agent instanceof ClaudeAdapter)) return undefined;
   const pool = claudeAccountPool(appPaths.profileDir);
@@ -106,6 +108,7 @@ export function hostRuns(opts: {
       return pool.accounts().map((account) => account.id);
     },
     why,
+    ...(full ? { full } : {}),
     writeContext: (context) => writeRunContext(appPaths.profileDir, context),
     knowledgeSocket: knowledgeSocket(appPaths.profileDir),
     ...(times?.hosted ? { times: times.hosted } : {}),

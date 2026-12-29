@@ -7,6 +7,8 @@ const PROBE_FAILURES = 5;
 /** Feishu answers, yet the event connection stays down: messages arrive nowhere. */
 const DEAF_MS = 120_000;
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
+/** Below this a machine can still be on duty, but gets no new runs: a single full build takes 6 GB. */
+const ROOM_BYTES = 20 * 1024 ** 3;
 
 export interface HealthDeps {
   /** Does Feishu answer? Without a network nobody can take over anyway; that is what the lease is for. */
@@ -32,6 +34,7 @@ export class Health {
   private probeFailures = 0;
   private deafSince: number | undefined;
   private lowDisk = false;
+  private freeBytes: number | undefined;
   private said: string | undefined;
 
   constructor(private readonly deps: HealthDeps) {
@@ -61,6 +64,7 @@ export class Health {
     this.checking = true;
     try {
       const [online, probed, free] = await Promise.all([this.deps.reachable(), this.probe(), this.free()]);
+      this.freeBytes = free;
       this.lowDisk = free !== undefined && free < MIN_FREE_BYTES;
       // Offline altogether says nothing about the model's API or the connection.
       if (!online) return;
@@ -70,6 +74,12 @@ export class Health {
     } finally {
       this.checking = false;
     }
+  }
+
+  /** Why there is no room for work that is not here yet. */
+  crowded(): string | undefined {
+    if (this.freeBytes === undefined || this.freeBytes >= ROOM_BYTES) return undefined;
+    return `那边磁盘只剩 ${Math.floor(this.freeBytes / 1024 ** 3)} GB`;
   }
 
   private reason(): string | undefined {

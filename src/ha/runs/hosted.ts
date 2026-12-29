@@ -29,6 +29,8 @@ export interface HostedRunsDeps {
   accounts(): Promise<string[]>;
   /** Why this machine takes no runs right now. */
   why(): string | undefined;
+  /** Why it takes no new conversations, while those it has go on. */
+  full?(): string | undefined;
   /** Returns where the run's tools find it. */
   writeContext(context: RunContext): string | undefined;
   /** Where the runs' tools look for the knowledge search of the bridge. */
@@ -189,8 +191,10 @@ export class HostedRuns {
       }
     }
     const why = this.closed ?? this.deps.why();
+    const full = this.deps.full?.();
     return this.stamped({
       ...(why ? { why } : {}),
+      ...(full ? { full } : {}),
       accounts: await this.deps.accounts(),
       runs: [...this.runs.values()].filter((run) => !run.over).map((run) => run.id),
     });
