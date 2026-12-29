@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
-import { userInfo } from 'node:os';
-import { dirname } from 'node:path';
+import { homedir, userInfo } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   daemonLogDir,
   daemonStderrPath,
@@ -72,16 +72,24 @@ ${argStrings}
 }
 
 /**
- * Homebrew node paths that survive `brew upgrade`, most specific first.
- * `process.execPath` resolves to the versioned Cellar path
- * (`/opt/homebrew/Cellar/node/<ver>/bin/node`), which `brew upgrade` deletes.
- * A LaunchAgent pinned to it keeps running from a deleted binary, and macOS
- * privacy protection (TCC) then denies its children any access to
- * Desktop / Documents / Downloads.
+ * Node paths that survive an upgrade, best first. Never `process.execPath`: it
+ * resolves to the versioned Cellar path, which `brew upgrade` deletes, and
+ * macOS privacy protection (TCC) then denies the daemon's children any access
+ * to Desktop / Documents / Downloads.
+ *
+ * The first is the bridge's own copy of the nodejs.org build, kept up to date
+ * by `bin/bridge-node-update`. It is signed by the Node.js Foundation, so
+ * macOS keeps its privacy grants across versions. Homebrew's node is ad-hoc
+ * signed: each upgrade needs a click on a permission dialog before the bridge
+ * can start. See docs/dev/node-runtime.md.
  */
-export const STABLE_NODE_PATHS = ['/opt/homebrew/opt/node/bin/node', '/opt/homebrew/bin/node'] as const;
+export const STABLE_NODE_PATHS = [
+  join(homedir(), '.local/lib/lark-channel-node/bin/node'),
+  '/opt/homebrew/opt/node/bin/node',
+  '/opt/homebrew/bin/node',
+] as const;
 
-/** Node binary to pin in the plist: the first stable Homebrew path that
+/** Node binary to pin in the plist: the first stable path that
  * exists, else the currently running binary. */
 export function resolveLaunchdNodePath(
   execPath: string = process.execPath,

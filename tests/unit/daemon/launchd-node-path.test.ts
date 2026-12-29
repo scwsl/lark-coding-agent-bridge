@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { resolveLaunchdNodePath } from '../../../src/daemon/launchd';
 
@@ -8,6 +10,14 @@ function existing(...paths: string[]): (path: string) => boolean {
 }
 
 describe('launchd node path', () => {
+  // `restart` rewrites the plist: it must not move the bridge back to a node
+  // whose next upgrade brings up the permission dialog again.
+  it("prefers the bridge's own signed node over Homebrew's", () => {
+    const own = join(homedir(), '.local/lib/lark-channel-node/bin/node');
+    const exists = existing(own, '/opt/homebrew/opt/node/bin/node', '/opt/homebrew/bin/node');
+    expect(resolveLaunchdNodePath(CELLAR_NODE, exists)).toBe(own);
+  });
+
   // `brew upgrade` deletes the versioned Cellar binary; a plist pinned to it
   // leaves the bridge running from a deleted file, and TCC then denies its
   // children access to Desktop / Documents / Downloads.

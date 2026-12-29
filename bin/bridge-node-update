@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+"""Keep the bridge on its own copy of Node.js, updated without anyone at the screen.
+
+macOS ties a privacy grant (Desktop folder etc.) to the program's code signature.
+Homebrew's node is ad-hoc signed, so every upgrade is a new program to macOS and
+the bridge hangs on a permission dialog until someone clicks it. The builds from
+nodejs.org are signed by the Node.js Foundation: replaced in place, they keep the
+grant. So the bridge runs ~/.local/lib/lark-channel-node/bin/node, a real file
+(not a symlink: the grant is for the resolved path) that only this script writes.
+
+  bridge-node-update            install a newer release, if any, and move the bridge to it
+  bridge-node-update --check    only say what it would do
+
+Stays on the installed major version, and on releases at least MIN_AGE_DAYS old.
+Waits for the bridge to be idle; if the bridge does not come up, puts everything back.
+Runs from launchd, which may not read the Desktop: keep the installed copy in
+~/.local/bin and do not touch the bridge checkout from here.
+"""
+import argparse, datetime, fcntl, json, os, plistlib, re, shutil, subprocess, sys, tempfile, time
+
+HOME = os.path.expanduser('~')
+LABEL = 'ai.lark-channel-bridge.bot.claude'
+PLIST = f'{HOME}/Library/LaunchAgents/{LABEL}.plist'
+DOMAIN = f'gui/{os.getuid()}'
+NODE = os.environ.get('BRIDGE_NODE', f'{HOME}/.local/lib/lark-channel-node/bin/node')
+DIST = os.environ.get('BRIDGE_NODE_DIST', 'https://nodejs.org/dist')
+CHANNEL = f'{HOME}/.lark-channel'
+SIGNED_BY = '=identifier node and anchor apple generic and certificate leaf[subject.OU] = HX7739G8FX'
+FIRST_MAJOR = 26
+MIN_AGE_DAYS = 3
+IDLE_SECS, MAX_WAIT, HEALTHY_WITHIN = 20, 90 * 60, 150
+
+
+def log(msg):
+    print(f"{time.strftime('%F %T')} {msg}", flush=True)
+
+
+def run(*args, timeout=60):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+
+def curl(url, out=None):
+    r = run('/usr/bin/curl', '-fsSL', '--retry', '3', '--max-time', '300', *(['-o', out] if out else []), url, timeout=1000)
+    if r.returncode:
+        raise RuntimeError(f'下载失败 {url}：{r.stderr.strip()[:200]}')
+    return r.stdout
+
+
+def number(version):
+    return tuple(int(n) for n in version.lstrip('v').split('.'))
+
+
+def version_of(node):
+    if not os.path.exists(node):
+        return None
+    out = run(node, '-v').stdout.strip()
+    return out if re.fullmatch(r'v\d+\.\d+\.\d+', out) else None
+
+
+def pick(index, current, today):
+    """The newest settled release of the major in use, or None if there is nothing newer."""
+    major = number(current)[0] if current else FIRST_MAJOR
+    settled = (today - datetime.timedelta(days=MIN_AGE_DAYS)).isoformat()
+    ok = [r['version'] for r in index if re.fullmatch(rf'v{major}\.\d+\.\d+', r['version']) and r['date'] <= settled]
+    best = max(ok, key=number, default=None)
+    return best if best and (not current or number(best) > number(current)) else None
+
+
+def fetch(version, into):
+    name = f'node-{version}-darwin-{"arm64" if os.uname().machine == "arm64" else "x64"}'
+    tar = f'{into}/{name}.tar.gz'
+    curl(f'{DIST}/{version}/{name}.tar.gz', tar)
+    want = [l.split()[0] for l in curl(f'{DIST}/{version}/SHASUMS256.txt').splitlines() if l.endswith(f'  {name}.tar.gz')]
+    if want != [run('/usr/bin/shasum', '-a', '256', tar).stdout.split()[0]]:
+        raise RuntimeError(f'{version} 校验和不符')
+    run('/usr/bin/tar', 'xzf', tar, '-C', into, f'{name}/bin/node', timeout=120)
+    node = f'{into}/{name}/bin/node'
+    check(node, version)
+    return node
+
+
+def check(node, version):
+    """Only a build with the signature the grant is tied to may go in, or the dialog is back."""
+    signed = run('/usr/bin/codesign', '--verify', '--strict', '-R', SIGNED_BY, node)
+    if signed.returncode:
+        raise RuntimeError(f'签名不是 Node.js Foundation：{signed.stderr.strip()[:200]}')
+    if version_of(node) != version:
+        raise RuntimeError(f'新版跑不起来：{version_of(node)}，应为 {version}')
+
+
+def put(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy(src, f'{dst}.new')
+    os.chmod(f'{dst}.new', 0o755)
+    os.replace(f'{dst}.new', dst)
+
+
+def program():
+    with open(PLIST, 'rb') as f:
+        return plistlib.load(f)['ProgramArguments'][0]
+
+
+def set_program(node):
+    with open(PLIST, 'rb') as f:
+        d = plistlib.load(f)
+    d['ProgramArguments'][0] = node
+    with open(f'{PLIST}.new', 'wb') as f:
+        plistlib.dump(d, f, sort_keys=False)
+    os.replace(f'{PLIST}.new', PLIST)
+
+
+def wait_idle():
+    start, since = time.time(), None
+    while time.time() - start < MAX_WAIT:
+        out = run(f'{HOME}/.local/bin/bridge-active-runs').stdout.strip()
+        since = (since or time.time()) if out == '0' else None
+        if since and time.time() - since >= IDLE_SECS:
+            return True
+        time.sleep(2)
+    return False
+
+
+def pid():
+    m = re.search(r'^\tpid = (\d+)$', run('/bin/launchctl', 'print', f'{DOMAIN}/{LABEL}').stdout, re.M)
+    return m and m.group(1)
+
+
+def alive_since():
+    """When the bridge last showed it is really working. Stuck on a dialog or crashing on start, it writes neither."""
+    try:
+        with open(f'{CHANNEL}/ha-duty') as f:
+            return int(f.read().split()[2])
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        with open(f'{CHANNEL}/profiles/claude/intake.json') as f:
+            return int(json.load(f).get('connectedAt', 0)) / 1000
+    except (OSError, ValueError):
+        return 0
+
+
+def stop():
+    run('/bin/launchctl', 'bootout', f'{DOMAIN}/{LABEL}')
+    for _ in range(30):
+        if run('/bin/launchctl', 'print', f'{DOMAIN}/{LABEL}').returncode:
+            return
+        time.sleep(1)
+    raise RuntimeError('bridge 停不下来')
+
+
+def start():
+    """Up means: working, and still the same process 30 seconds later."""
+    began = time.time()
+    for _ in range(5):
+        if run('/bin/launchctl', 'bootstrap', DOMAIN, PLIST).returncode == 0:
+            break
+        time.sleep(2)
+    first = None
+    while time.time() - began < HEALTHY_WITHIN:
+        time.sleep(3)
+        now = pid()
+        if not now or alive_since() < began:
+            first = None
+        elif not first or first[0] != now:
+            first = (now, time.time())
+        elif time.time() - first[1] >= 30:
+            return True
+    return False
+
+
+def swap(new):
+    """Put `new` (None: keep the installed one) in place and move the bridge to it. False: did not come up, all put back."""
+    old_program, prev = program(), f'{NODE}.prev'
+    stop()
+    try:
+        if new:
+            if os.path.exists(NODE):
+                put(NODE, prev)
+            put(new, NODE)
+        set_program(NODE)
+        if start():
+            return True
+        stop()
+    except Exception as e:  # the bridge is down here: whatever went wrong, bring it back
+        log(f'换版中断：{e}')
+    if new and os.path.exists(prev):
+        put(prev, NODE)
+    set_program(old_program)
+    log('已退回原来的 node，' + ('bridge 正常' if start() else 'bridge 仍没起来'))
+    return False
+
+
+def tell(who, text):
+    log(text)
+    if who:
+        env = dict(os.environ, PATH=f'/opt/homebrew/bin:{HOME}/.local/bin:/usr/bin:/bin')
+        subprocess.run(['lark-cli', 'im', '+messages-send', '--as', 'bot', '--user-id', who, '--text', text],
+                       capture_output=True, timeout=60, env=env, cwd=HOME)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--check', action='store_true')
+    ap.add_argument('--notify', help='open_id to tell when an update fails')
+    a = ap.parse_args()
+    lock = open(f'{HOME}/.local/state/bridge-node-update.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return log('已有一次更新在进行')
+    failed = f'{HOME}/.local/state/bridge-node-update.failed'
+    current = version_of(NODE)
+    with tempfile.TemporaryDirectory(prefix='bridge-node-') as tmp:
+        try:
+            version = pick(json.loads(curl(f'{DIST}/index.json')), current, datetime.date.today())
+            moved = program() == NODE
+            log(f'现在 {current}，可换 {version or "无"}，bridge {"已" if moved else "还没"}在用这份 node')
+            if a.check or (not version and moved):
+                return
+            if version and os.path.exists(failed) and open(failed).read().strip() == version:
+                return log(f'{version} 上次没换成，等下一个版本')
+            new = fetch(version, tmp) if version else None
+            if not wait_idle():
+                return log('bridge 一直在忙，下次再换')
+            if swap(new):
+                return log(f'bridge 已在用 {version or current}')
+            if version:
+                with open(failed, 'w') as f:
+                    f.write(version)
+            tell(a.notify, f'bridge 换 Node {version or current} 后没起来，已自动退回原版本。日志：~/.local/state/bridge-node-update.log')
+        except Exception as e:
+            tell(a.notify, f'bridge 的 Node 自动更新出错，明天再试：{e}')
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()
