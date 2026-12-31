@@ -300,6 +300,32 @@ describe('派到从机的任务', () => {
     expect(here[0]!.opts.prompt).toContain('没有 EFK 账号');
   });
 
+  it.each([
+    ['查到一半。\n\n[[TO_PRIMARY: 工作区在主机]]\n[[BRIEF: 冲突转主机解]]', '查到一半。\n[[BRIEF: 冲突转主机解]]'],
+    ['查到一半。\n[[BRIEF: 冲突转主机解]]\n[[TO_PRIMARY: 工作区在主机]]\n', '查到一半。\n[[BRIEF: 冲突转主机解]]'],
+    ['查到一半。\n[[TO_PRIMARY：工作区在主机]]\n\n[[AT: ou_1 | 看下 [ABC-1](https://x)]]\n[[BRIEF: [ABC-1] 转主机]]', '查到一半。\n\n[[AT: ou_1 | 看下 [ABC-1](https://x)]]\n[[BRIEF: [ABC-1] 转主机]]'],
+  ])('…wherever among the other markers it says so: %j', async (said, shown) => {
+    const { there, here, spawn, ready } = setup();
+    await ready();
+    const { events } = spawn();
+    await eventually('started', () => there.length === 1);
+    there[0]!.say(system, text(said), done).exit();
+    await eventually('back here', () => here.length === 1);
+    expect(events[1]).toEqual(text(shown));
+    expect(here[0]!.opts.prompt).toContain('它说做不了：工作区在主机。');
+  });
+
+  it('…but not when it only talks about it', async () => {
+    const { there, here, spawn, ready } = setup();
+    await ready();
+    const { events, over } = spawn();
+    await eventually('started', () => there.length === 1);
+    there[0]!.say(system, text('结尾要写 `[[TO_PRIMARY: 原因]]` 才会转回。'), done).exit();
+    await eventually('over', over);
+    expect(events[1]).toEqual(text('结尾要写 `[[TO_PRIMARY: 原因]]` 才会转回。'));
+    expect(here).toHaveLength(0);
+  });
+
   it('ends without a word here when this machine has lost its duty', async () => {
     const { cut, there, here, spawn, ready, offDuty } = setup();
     await ready();

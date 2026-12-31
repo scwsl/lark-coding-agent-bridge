@@ -16,9 +16,10 @@ import { haPeerSocketPath } from '../pair';
 import { callPeer, streamFromPeer } from '../peer-link';
 import type { SyncEngine } from '../sync/engine';
 import { HostedRuns, type HostedTimes } from './hosted';
-import { Placements, placementsPath, Placing, type RunRules } from './placing';
+import { Placements, placementsPath, Placing, Subjects, type RunRules } from './placing';
 import { awayPrompt, HOSTED_NOTE } from './prompts';
 import { SentRuns, type SentTimes } from './sent';
+import { checkedOut } from './trees';
 import type { Stamped } from './wire';
 
 /** The other machine must have the last words of a turn before the next one may start here. */
@@ -34,6 +35,8 @@ export interface RunTimes {
 /** 派活, on the primary: what goes to the standby, and how it is followed there. */
 export function placeRuns(opts: {
   rules: RunRules;
+  /** Where the branches are looked for (trees.ts). */
+  repos?: readonly string[];
   appPaths: Pick<AppPaths, 'rootDir' | 'profileDir' | 'mediaDir'>;
   engine: Pick<SyncEngine, 'hurry' | 'covers'>;
   /** Runs at work, wherever they are. */
@@ -41,7 +44,7 @@ export function placeRuns(opts: {
   home?: string;
   times?: RunTimes;
 }): { sent: SentRuns; placing: Placing } {
-  const { rules, appPaths, engine, active, home = homedir(), times } = opts;
+  const { rules, repos = [], appPaths, engine, active, home = homedir(), times } = opts;
   const { rootDir, profileDir, mediaDir } = appPaths;
   const socket = haPeerSocketPath(rootDir);
   const placements = new Placements(placementsPath(profileDir));
@@ -73,6 +76,8 @@ export function placeRuns(opts: {
     rules,
     sent,
     placements,
+    subjects: new Subjects(join(profileDir, 'ha-subjects.json')),
+    trees: async () => ({ here: await checkedOut(repos), there: sent.trees }),
     active,
     covers: (dir) => engine.covers(inHome(dir)),
     files: { session, sent: [mediaDir] },
@@ -85,6 +90,7 @@ export function placeRuns(opts: {
 export function hostRuns(opts: {
   appPaths: AppPaths;
   profileConfig: ProfileConfig;
+  repos?: readonly string[];
   /** What the agents are told about this machine. */
   note?: string;
   why: () => string | undefined;
@@ -92,7 +98,7 @@ export function hostRuns(opts: {
   full?: () => string | undefined;
   times?: RunTimes;
 }): HostedRuns | undefined {
-  const { appPaths, profileConfig, note, why, full, times } = opts;
+  const { appPaths, profileConfig, repos = [], note, why, full, times } = opts;
   const agent = createRuntimeAgent(profileConfig, appPaths);
   if (!(agent instanceof ClaudeAdapter)) return undefined;
   const pool = claudeAccountPool(appPaths.profileDir);
@@ -107,6 +113,7 @@ export function hostRuns(opts: {
       await pool.refresh();
       return pool.accounts().map((account) => account.id);
     },
+    trees: () => checkedOut(repos),
     why,
     ...(full ? { full } : {}),
     writeContext: (context) => writeRunContext(appPaths.profileDir, context),

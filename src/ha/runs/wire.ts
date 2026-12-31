@@ -66,6 +66,8 @@ export interface KeepAnswered extends Stamped {
   full?: string;
   /** Accounts this machine is logged in to. */
   accounts: string[];
+  /** Branches checked out on this machine (trees.ts). */
+  trees?: string[];
   /** Processes still running. */
   runs: string[];
 }

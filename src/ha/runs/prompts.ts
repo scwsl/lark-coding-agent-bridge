@@ -13,19 +13,23 @@ export type BackReason =
   /** The agent itself said that it cannot be done there. */
   | { kind: 'asked'; why: string };
 
-/** The agent's way of handing a task back; the last line of its answer. */
-export const TO_PRIMARY_MARKER = /\n*\[\[TO_PRIMARY:?\s*([^\]]*)\]\][ \t]*\s*$/;
+const REASON = String.raw`(?:[^\]]|\](?!\]))*?`;
+/** Other markers an answer may end on (card/owner-notify.ts), each told to be the last. */
+const OTHERS = String.raw`(?:\s*\[\[(?:BRIEF|AT|NEW_SESSION)${REASON}\]\])*`;
+/** The agent's way of handing a task back, at the end of its answer. */
+export const TO_PRIMARY_MARKER = new RegExp(String.raw`\n*\[\[TO_PRIMARY[:：]?\s*(${REASON})\s*\]\](?=${OTHERS}\s*$)`);
 
 /** Added to what an agent run for the other machine is told about where it is. */
 export const HOSTED_NOTE =
   '这一轮是主机派到从机来代跑的：主机在线，飞书消息由主机收发，你的回答由主机显示。' +
   '上面写着「要等主机恢复」的事，这一轮不用等：' +
   '这里做不了的（没有凭据、连不上、需要主机上的程序或文件）不要绕，也不要请用户换个说法重发，' +
-  '把已经做到的部分写清楚，再在回答的最后单独一行写 `[[TO_PRIMARY: 一句话原因]]`，主机会自动接着做。这一行用户看不到。';
+  '把已经做到的部分写清楚，再在回答的最后单独一行写 `[[TO_PRIMARY: 一句话原因]]`，主机会自动接着做。这一行用户看不到；还要写 `[[BRIEF: …]]` 的话，两行谁先谁后都行。';
 
 /** The same for the other machine on its own. */
 export const ALONE_NOTE =
-  '现在主机不在线，由从机单独当班。这个会话里要是说过可以用 `[[TO_PRIMARY]]` 转回主机，现在不能用：做不了的照实说要等主机恢复。';
+  '现在主机不在线，由从机单独当班。这个会话里要是说过可以用 `[[TO_PRIMARY]]` 转回主机，现在不能用：做不了的照实说要等主机恢复。' +
+  '要改的分支这里没有工作区，不算做不了：按这台机器说明里「代码」那一条把它接过来做完。';
 
 /** A conversation keeps the system prompt it started with until it is compacted: what has changed is said in the messages. */
 const HOME_NOTE = '这个会话里说过的从机限制（包括系统提示里「你现在所在的机器」那一节）和 `[[TO_PRIMARY]]` 都不再适用，按主机平时的做法来。';
@@ -125,4 +129,9 @@ export function homePrompt(original: string, note = ''): string {
     '',
     original,
   ].join('\n');
+}
+
+/** …and of one about branches that are checked out on the standby only, now that it is worked on here. */
+export function treePrompt(original: string, branches: readonly string[], note = ''): string {
+  return [`[bridge] 这条消息涉及的分支 ${branches.join('、')} 在从机上有工作区，主机上没有。先把它接过来再改，不要另外重做一份。${note}`, '', original].join('\n');
 }

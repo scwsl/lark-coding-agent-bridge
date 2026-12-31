@@ -27,6 +27,8 @@ export interface HostedRunsDeps {
   spawn(opts: AgentRunOptions, account: string, identity: AgentBotIdentity | undefined, moved: boolean): Promise<AgentRun>;
   /** Ids of the accounts this machine is logged in to. */
   accounts(): Promise<string[]>;
+  /** Branches checked out on it. */
+  trees?(): Promise<string[]>;
   /** Why this machine takes no runs right now. */
   why(): string | undefined;
   /** Why it takes no new conversations, while those it has go on. */
@@ -192,10 +194,12 @@ export class HostedRuns {
     }
     const why = this.closed ?? this.deps.why();
     const full = this.deps.full?.();
+    const trees = await this.deps.trees?.();
     return this.stamped({
       ...(why ? { why } : {}),
       ...(full ? { full } : {}),
       accounts: await this.deps.accounts(),
+      ...(trees ? { trees } : {}),
       runs: [...this.runs.values()].filter((run) => !run.over).map((run) => run.id),
     });
   }

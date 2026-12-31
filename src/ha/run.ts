@@ -105,17 +105,18 @@ export async function runPair(
     },
     dir: rootDir,
   });
-  const { machine } = config;
+  const { machine, repos = [] } = config;
   const times = runTimes ? { times: runTimes } : {};
   const placed =
     engine && config.runs
-      ? placeRuns({ rules: config.runs, appPaths, engine, active: () => host.activity().active, ...(home ? { home } : {}), ...times })
+      ? placeRuns({ rules: config.runs, repos, appPaths, engine, active: () => host.activity().active, ...(home ? { home } : {}), ...times })
       : undefined;
   const hosted =
     config.role === 'standby'
       ? hostRuns({
           appPaths,
           profileConfig,
+          repos,
           ...(config.limits?.note ? { note: config.limits.note } : {}),
           why: () => {
             if (!pair.controller.mayReceive()) return '从机在当班';

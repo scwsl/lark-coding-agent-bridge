@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentRunOptions } from '../../../src/agent/types';
-import { decide, Placements, Placing, Staying, type RunRules, type Situation } from '../../../src/ha/runs/placing';
+import { decide, Placements, Placing, Staying, Subjects, type RunRules, type Situation } from '../../../src/ha/runs/placing';
 
 const rules: RunRules = { auto: true, busy: 2, max: 4, here: ['桌面', 'EFK'], first: ['排查'], there: ['/big'] };
 const idle = { here: 0, there: 0 };
@@ -34,6 +34,14 @@ describe('which machine', () => {
     ['asked for by name: there', says('x', 'there'), { auto: false }, 'there'],
     ['asked for by name, even about something of this machine', says('桌面', 'there'), {}, 'there'],
     ['asked back', { ...says('x', 'here'), was: 'there' }, {}, 'here'],
+    ['the branch is checked out here: here, even for long work', { ...says('/big ABC-1'), tree: 'here', here: 9 }, {}, 'here'],
+    ['…or there: there, even what is done better here', { ...says('排查 ABC-1'), tree: 'there', there: 4, full: '磁盘' }, {}, 'there'],
+    ['…even for a conversation of this machine', { ...says('ABC-1'), tree: 'there', was: 'here' }, {}, 'there'],
+    ['…but not for something only this machine has', { ...says('ABC-1 的桌面'), tree: 'there' }, {}, 'here'],
+    ['…nor by itself when nothing goes by itself', { ...says('ABC-1'), tree: 'there' }, { auto: false }, 'here'],
+    ['a branch that came up earlier does not decide about another question', { ...says('排查一下'), tree: 'there', implied: true }, {}, 'here'],
+    ['…but about going on', { ...says('继续'), tree: 'there', implied: true }, {}, 'there'],
+    ['named the other way', { ...says('ABC-1', 'here'), tree: 'there' }, {}, 'here'],
   ])('%s', (_name, situation, changed, to) => {
     expect(decide({ ...rules, ...changed }, { ...idle, ...situation })).toEqual({ to });
   });
@@ -45,6 +53,8 @@ describe('which machine', () => {
     expect(decide(rules, { ...idle, ...says('x'), was: 'there', why: '联系不上从机' })).toMatchObject({ to: 'here', note: expect.any(String) });
     expect(decide(rules, { ...idle, ...says('打开桌面'), was: 'there' })).toMatchObject({ to: 'here', note: expect.any(String) });
     expect(decide(rules, { ...idle, ...says('排查一下'), was: 'there' })).toMatchObject({ to: 'here', note: expect.stringContaining('主机上更快') });
+    expect(decide(rules, { ...idle, ...says('ABC-1'), tree: 'here', was: 'there' })).toEqual({ to: 'here', note: '要改的工作区在主机，改在主机处理' });
+    expect(decide(rules, { ...idle, ...says('ABC-1'), tree: 'there', why: '联系不上从机' })).toMatchObject({ to: 'here', note: expect.stringContaining('由主机接过来做') });
   });
 });
 
@@ -53,7 +63,7 @@ describe('placing', () => {
   beforeEach(() => void (dir = mkdtempSync(join(tmpdir(), 'placing-'))));
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  function setup(changed: { rules?: Partial<RunRules>; why?: string; full?: string; active?: number; hurry?: () => Promise<void> } = {}) {
+  function setup(changed: { rules?: Partial<RunRules>; why?: string; full?: string; active?: number; hurry?: () => Promise<void>; here?: string[]; there?: string[] } = {}) {
     const log: string[] = [];
     const placements = new Placements(join(dir, 'p.json'));
     const trips: object[] = [];
@@ -65,6 +75,8 @@ describe('placing', () => {
         return there;
       } },
       placements,
+      subjects: new Subjects(join(dir, 's.json')),
+      trees: async () => ({ here: changed.here ?? [], there: changed.there ?? [] }),
       active: () => changed.active ?? 0,
       covers: (cwd) => cwd === '/ws',
       files: { session: (id) => [`session ${id ?? 'new'}`], sent: ['media'] },
@@ -135,6 +147,36 @@ describe('placing', () => {
     expect(await place({ ...says('x', 'there'), guard: {} as never })).toEqual({});
     expect(await place({ ...says('x', 'there'), cwd: '/elsewhere' })).toEqual({ note: expect.stringContaining('工作目录没有同步') });
     expect(await place({ ...says('x'), cwd: '/elsewhere' })).toEqual({});
+  });
+
+  it('goes to the machine that has the branch, and still knows it when the next message does not say', async () => {
+    const { placements, there, place } = setup({ here: ['bugfix/ABC-1-x'], there: ['bugfix/ABC-2-y'] });
+    const first = await place(says('/big 看护 ABC-2'));
+    expect(first.there).toBe(there);
+    first.onSession!('s2');
+    placements.set('s2', 'hosted');
+    expect(await place({ ...says('继续'), sessionId: 's2' })).toEqual({ there });
+
+    const other = await place({ ...says('/big 看护\n分支 bugfix/ABC-1-x 冲突'), sessionId: 's2' });
+    expect(other).toMatchObject({ note: expect.stringContaining('工作区在主机'), prompt: expect.stringContaining('改在主机上处理') });
+    other.onSession!('s2');
+    expect(await place({ ...says('/big 继续'), sessionId: 's2' })).toEqual({});
+  });
+
+  it('takes the branch over when the machine that has it cannot be reached', async () => {
+    const { placements, place } = setup({ why: '联系不上从机', there: ['bugfix/ABC-2-y'], rules: { note: '用 take 接过来' } });
+    expect(await place(says('ABC-2 解冲突'))).toMatchObject({
+      note: expect.stringContaining('由主机接过来做'),
+      prompt: expect.stringMatching(/bugfix\/ABC-2-y 在从机上有工作区[\s\S]*用 take 接过来[\s\S]*\nP$/),
+    });
+    placements.set('s1', 'hosted');
+    expect((await place({ ...says('ABC-2 解冲突'), sessionId: 's1' })).prompt).toMatch(/改在主机上处理[\s\S]*用 take 接过来[\s\S]*bugfix\/ABC-2-y 在从机上有工作区[\s\S]*\nP$/);
+  });
+
+  it('checked out on both: as if nothing had been said', async () => {
+    const { there, place } = setup({ here: ['bugfix/ABC-1-x'], there: ['bugfix/ABC-1-x'] });
+    expect((await place(says('看下 ABC-1'))).there).toBeUndefined();
+    expect((await place(says('/big ABC-1'))).there).toBe(there);
   });
 
   it('counts what is still on its way', async () => {

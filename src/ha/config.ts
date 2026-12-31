@@ -31,6 +31,8 @@ export interface HaConfig {
   tasks?: string;
   /** How the primary reaches the standby. Only on the primary. */
   peer?: PeerAddress;
+  /** Repositories both machines work in: a run about a branch goes to the machine that has it checked out. */
+  repos?: string[];
   /** 派活: which runs the primary has the standby do. Left out: none. Only on the primary. */
   runs?: RunRules;
 }
@@ -81,6 +83,7 @@ export function parseHaConfig(raw: unknown, evenIfDisabled = false): HaConfig | 
     ...(value.tasks === undefined ? {} : { tasks: home(string(value.tasks, 'tasks')) }),
     ...(limits ? { limits: { jobs: strings(limits.jobs, 'limits.jobs'), accounts: strings(limits.accounts, 'limits.accounts'), ...optional(limits, 'note') } } : {}),
     ...(peer ? { peer: { ssh: string(peer.ssh, 'peer.ssh'), identity: home(string(peer.identity, 'peer.identity')) } } : {}),
+    ...(value.repos === undefined ? {} : { repos: strings(value.repos, 'repos').map(home) }),
     ...(value.runs === undefined ? {} : { runs: runRules(object(value.runs, 'ha.json: runs')) }),
   };
 }

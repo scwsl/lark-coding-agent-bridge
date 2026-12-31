@@ -86,6 +86,8 @@ export class SentRuns {
   private echo: Moment | undefined;
   private heardAt: Moment | undefined;
   private peer: { why?: string; full?: string; accounts: ReadonlySet<string> } | undefined;
+  /** Branches checked out there when it was last heard of. */
+  trees: readonly string[] = [];
   private timer: NodeJS.Timeout | undefined;
   private keeping = false;
 
@@ -199,6 +201,7 @@ export class SentRuns {
         log.info('ha', 'runs-peer', { why: why ?? null, ...(full ? { full } : {}), accounts: answer.accounts.length });
       }
       this.peer = { ...(why ? { why } : {}), ...(full ? { full } : {}), accounts: new Set(answer.accounts) };
+      this.trees = answer.trees ?? [];
       for (const id of left) if (!answer.runs.includes(id)) this.leftovers.delete(id);
     } catch (err) {
       // Reached, but not of use: an older version, or one that has seen a newer process of ours.
@@ -561,7 +564,7 @@ export class SentRun implements AgentRun {
     const found = TO_PRIMARY_MARKER.exec(text);
     if (!found) return text;
     this.wantsBack = (found[1] ?? '').trim();
-    return text.slice(0, found.index);
+    return (text.slice(0, found.index) + text.slice(found.index + found[0].length)).trimEnd();
   }
 
   /** The rest of the run, on this machine. */
