@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
-import { noteCandidates } from './inject';
+import type { KnowledgeBudget } from './budget';
+import { noteCandidates, type NoteCandidates } from './inject';
 import { findRules, type FindRulesOptions, type RelevantRule } from './memory-search';
 import { DEFAULT_MAX_SNIPPETS, parseEntries, pickSnippets, rankEntries, type NoteEntry, type Snippet } from './snippets';
 import type { KnowledgeStore, NoteFile } from './store';
@@ -56,6 +57,10 @@ export interface FindRelevantNotesInput {
   leadNoteSnippets?: number;
   /** How many conventions and lessons of the profile, and their bar; `false`: none. */
   rules?: Omit<FindRulesOptions, 'exclude'> | false;
+  /** `noteCandidates` of this chat, when the caller already lists them. */
+  candidates?: Promise<NoteCandidates>;
+  /** How long the notes may take; past it only the conventions and lessons are returned. */
+  budget?: KnowledgeBudget;
 }
 
 const DEFAULT_LIMIT = 8;
@@ -82,7 +87,7 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
   }
   if (query.size === 0) return undefined;
   const [found, rules] = await Promise.all([
-    findNotes(input, query),
+    input.budget ? input.budget.within(findNotes(input, query)) : findNotes(input, query),
     input.rules === false
       ? []
       : findRules(input.store, input.query.slice(0, MAX_QUERY_CHARS), query, { ...input.rules, ...(input.exclude ? { exclude: input.exclude } : {}) }).catch(() => []),
@@ -92,7 +97,7 @@ export async function findRelevantNotes(input: FindRelevantNotesInput): Promise<
 }
 
 async function findNotes(input: FindRelevantNotesInput, query: QueryWeights): Promise<RelevantNotes | undefined> {
-  const candidates = await noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate });
+  const candidates = await (input.candidates ?? noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate }));
   const notes = [...candidates.own, ...candidates.global, ...candidates.external];
   if (notes.length === 0) return undefined;
   const docs = (await Promise.all(notes.map(loadDoc))).filter((doc): doc is Doc => doc !== undefined);

@@ -171,7 +171,8 @@ import { recordRunSessionEvent, startRunFlow } from './run-flow';
 import { reportInterruptedRuns } from './interrupted-notice';
 import { RunRegistry } from '../runtime/run-registry';
 import { dutyLimits, dutyMachine, onDuty, standingIn, type StopMode } from '../runtime/duty';
-import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption } from '../knowledge/inject';
+import { KNOWLEDGE_TIMEOUT_INSTRUCTION, KNOWLEDGE_WAIT_MS, KnowledgeBudget } from '../knowledge/budget';
+import { buildKnowledgeContext, knowledgeStub, listedNoteNames, nativeSkillOption, noteCandidates } from '../knowledge/inject';
 import { NoteExposure } from '../knowledge/exposure';
 import { PushLog } from '../knowledge/push-log';
 import { retrievalQuery } from '../knowledge/query';
@@ -249,6 +250,7 @@ import {
 } from './edit';
 import { mediaPlaceholders } from './media-placeholders';
 import { AT_INSTRUCTION, OWNER_BRIEF_INSTRUCTION, planAtNotice, planOwnerNotice, stripBriefMarker } from '../card/owner-notify';
+import { startBusyNotice, type BusyNotice } from './busy-notice';
 import { planLongRunNotice, sendLongRunNotice } from './long-run-notice';
 import {
   BackgroundOrigins,
@@ -2061,6 +2063,8 @@ interface RunBatchDeps {
 interface BatchRunState {
   /** 自动分级's pick, once startRunFlow asked for the level. */
   autoPicked?: AutoEffortPick;
+  /** Pending until the run starts: tells the sender when that takes long. */
+  busyNotice?: BusyNotice;
   /**
    * Assigned once the reply surface is set up. A background turn only
    * arrives after this run's own reply, so it is always ready by then.
@@ -2389,18 +2393,22 @@ async function prepareBatchPrompt(
       ? [backgroundTasksInstruction(waitingOrigins, executor.backgroundTasks(scope))]
       : []),
   ];
-  const extraInstructions = instructions.length > 0 ? instructions : undefined;
 
   // Memory and the skill index are read fresh on every run: `/memory add` in
   // the middle of a conversation has to take effect on the next message, not
   // the next restart.
   // Only the owner's own private chat is shown the owner-only knowledge layer.
   const ownerPrivate = firstMsg.chatType === 'p2p' && isOwnerBatch(controls, batch, (m) => senderTypeOf(m) === 'bot');
+  // A loaded host must not keep the message waiting for reference material.
+  const knowledgeBudget = new KnowledgeBudget();
+  const candidates = knowledge ? noteCandidates(knowledge, scope, { ownerPrivate }) : undefined;
   const knowledgeContext = knowledge
     ? await buildKnowledgeContext({
         store: knowledge,
         scopeId: scope,
         ownerPrivate,
+        ...(candidates ? { candidates } : {}),
+        budget: knowledgeBudget,
         // Claude Code already lists its own skills: don't list them twice.
         ...nativeSkillOption(agentKind),
       }).catch((err: unknown) => {
@@ -2444,6 +2452,8 @@ async function prepareBatchPrompt(
         query: retrieval.query,
         context: retrieval.context,
         exclude: knowledge.pushes.given(scope, conversation),
+        ...(candidates ? { candidates } : {}),
+        budget: knowledgeBudget,
       }).catch((err: unknown) => {
         log.warn('knowledge', 'relevance-failed', { scope, err: String(err) });
         return undefined;
@@ -2464,13 +2474,18 @@ async function prepareBatchPrompt(
     });
   }
 
+  if (knowledgeBudget.exceeded) {
+    log.warn('knowledge', 'timeout', { scope, waitMs: KNOWLEDGE_WAIT_MS });
+    instructions.push(KNOWLEDGE_TIMEOUT_INSTRUCTION);
+  }
+
   const prompt = buildPrompt(
     batch,
     attachments,
     quotes,
     chatContext,
     channel.botIdentity,
-    extraInstructions,
+    instructions.length > 0 ? instructions : undefined,
     knowledgeContext,
     ownerRun,
     relevantNotes,
@@ -2713,6 +2728,7 @@ async function submitBatchRun(
     queueTicketEnabled(controls.profileConfig.preferences.queueTicket)
       ? {
           onPoolWait: (wait: PoolWait) => {
+            run.busyNotice?.cancel();
             void deps.ticketDesk?.issue(channel, lastMsg, {
               reason: 'pool',
               busy: wait.active,
@@ -3488,10 +3504,19 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   // sender sees the message was noticed. COT mode posts its own bubble instead.
   const earlyReaction =
     getCotMessages(controls.cfg) === 'off' ? addWorkingReaction(channel, lastMsg.messageId) : undefined;
-  const taken = { firstMsg, lastMsg, chatId, threadId, earlyReaction, handedOver: false };
+  const run: BatchRunState = { backgroundSettled: false, answerIsNewMessage: false };
+  if (senderTypeOf(lastMsg) !== 'bot') {
+    run.busyNotice = startBusyNotice(channel, {
+      chatId,
+      scope: deps.scope,
+      sendOpts: { replyTo: lastMsg.messageId, ...(deps.mode === 'topic' && threadId ? { replyInThread: true } : {}) },
+    });
+  }
+  const taken = { firstMsg, lastMsg, chatId, threadId, earlyReaction, handedOver: false, run };
   try {
     await runTakenBatch(deps, taken);
   } catch (err) {
+    run.busyNotice?.cancel();
     if (!taken.handedOver) scheduleWorkingReactionCleanup(channel, lastMsg.messageId, earlyReaction);
     throw err;
   }
@@ -3507,6 +3532,7 @@ async function runTakenBatch(
     earlyReaction: Promise<string | undefined> | undefined;
     /** Set once the run owns the reaction (it clears it when the run ends). */
     handedOver: boolean;
+    run: BatchRunState;
   },
 ): Promise<void> {
   const {
@@ -3521,11 +3547,10 @@ async function runTakenBatch(
     runs,
     autoResumer,
   } = deps;
-  const { firstMsg, lastMsg, chatId, threadId, earlyReaction } = taken;
+  const { firstMsg, lastMsg, chatId, threadId, earlyReaction, run } = taken;
   const { attachments, batchIds, quoteTargets, quotes } = await resolveBatchInputs(deps);
 
   const { modelPin, autoEffortPlan } = planBatchAutoEffort(deps, { chatId, attachments, quotes });
-  const run: BatchRunState = { backgroundSettled: false, answerIsNewMessage: false };
 
   const {
     contextUntilMs,
@@ -3572,6 +3597,7 @@ async function runTakenBatch(
     knowledgeDedupe,
     prompt,
   });
+  run.busyNotice?.cancel();
   if (!started) {
     scheduleWorkingReactionCleanup(channel, lastMsg.messageId, earlyReaction);
     return;

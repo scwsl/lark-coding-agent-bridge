@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { basename, dirname } from 'node:path';
 import { nativeSkillDirsFor } from '../agent/native-skills';
 import type { AgentKind } from '../agent/registry';
+import type { KnowledgeBudget } from './budget';
 import { digestView, emptyManifest, familyOf, GLOBAL_EXTERNAL_SCOPE, GLOBAL_OWNER_SCOPE, GLOBAL_SCOPE, isDigestScope, layerNoteKey, parseLayerName } from './digest';
 import { readMemoryTiers, splitMemories } from './memory-tiers';
 import { skillIndex } from './skill-index';
-import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile } from './store';
+import { sanitizeScopeId, type KnowledgeStore, type MemoryEntry, type NoteFile, type SkillSummary } from './store';
 import { topicMap } from './topic-map';
 
 export interface KnowledgeContext {
@@ -53,6 +54,14 @@ export interface BuildKnowledgeContextInput {
    * `notes/global-owner/` (production hosts, people, the owner's affairs).
    */
   ownerPrivate?: boolean;
+  /** {@link noteCandidates} of this chat, when the caller also searches them: listed once. */
+  candidates?: Promise<NoteCandidates>;
+  /**
+   * How long the notes and the skill index may take. Past it the block has the
+   * ones last read for this chat (none on the first run): the conventions and
+   * the chat's memory are always read as they are now.
+   */
+  budget?: KnowledgeBudget;
 }
 
 /** Budget of a chat's own memory; past it the oldest are dropped. */
@@ -81,21 +90,20 @@ export async function buildKnowledgeContext(
   // A topic (`oc_xxx:omt_yyy`) also sees its group's memory (`oc_xxx`), so a
   // topic group can keep one shared memory instead of one per topic.
   const groupId = input.scopeId.includes(':') ? input.scopeId.split(':')[0] : undefined;
-  const [profile, tiers, group, topic, skills, candidates] = await Promise.all([
+  const { budget } = input;
+  const [profile, tiers, group, topic, skills, noteSide] = await Promise.all([
     input.store.listMemories({ kind: 'profile' }),
     readMemoryTiers(input.store.dir),
     groupId ? input.store.listMemories({ kind: 'chat', scopeId: groupId }) : Promise.resolve([]),
     input.store.listMemories({ kind: 'chat', scopeId: input.scopeId }),
-    input.store.listSkills(),
-    noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate }),
+    budget
+      ? budget.within(listSkillsOf(input.store)).then((listed) => listed ?? lastSkills.get(input.store) ?? [])
+      : listSkillsOf(input.store),
+    budget
+      ? budget.within(listNoteSide(input)).then((side) => side ?? lastNoteSide.get(noteSideKey(input)) ?? NO_NOTES)
+      : listNoteSide(input),
   ]);
-  // This chat's own notes, the most read first: its raw notes not folded in yet, then the layer sub-topics its knowledge went into.
-  const ownNotes = [...input.store.rankNotes(candidates.own), ...input.store.rankNotes(candidates.concerned)];
-  // A layer sub-topic's files (its parts, its cases, its global-owner side) count as one, listed together.
-  const partsOf = topicGroups([...ownNotes, ...candidates.global]);
-  const ownGroups = [...new Set(ownNotes.map((note) => partsOf.get(note)!))];
-  const keptNotes = ownGroups.slice(0, OWN_NOTES).flat();
-  const topics = await topicMap(candidates.topics).catch(() => []);
+  const { keptNotes, directories, topics, dropped } = noteSide;
   const chat = [...group, ...topic];
 
   const { resident } = splitMemories(profile, tiers);
@@ -117,11 +125,57 @@ export async function buildKnowledgeContext(
     ...(resident.length > 0 ? { profileMemory: resident.map((entry) => entry.text) } : {}),
     ...(keptChat.length > 0 ? { chatMemory: keptChat.map((entry) => entry.text) } : {}),
     ...(index.skills.length > 0 ? index : {}),
-    ...notesIndex(keptNotes, candidates.topics),
+    ...notesIndex(keptNotes, directories),
     ...(topics.length > 0 ? { topics } : {}),
-    ...(keptChat.length < chat.length || ownGroups.length > OWN_NOTES ? { truncated: true } : {}),
+    ...(keptChat.length < chat.length || dropped ? { truncated: true } : {}),
   };
   return { version: knowledgeVersion(body), ...body };
+}
+
+/** The part of a block that comes from the notes. */
+interface NoteSide {
+  keptNotes: NoteFile[];
+  directories: NoteFile[];
+  topics: string[];
+  /** The chat has more notes than are listed. */
+  dropped: boolean;
+}
+
+const NO_NOTES: NoteSide = { keptNotes: [], directories: [], topics: [], dropped: false };
+/** What each chat was last shown, for a run that cannot wait for the notes; the oldest go first. */
+const lastNoteSide = new Map<string, NoteSide>();
+const MAX_LAST_NOTE_SIDES = 200;
+
+/** The skill index as last read, the same way. */
+const lastSkills = new WeakMap<KnowledgeStore, SkillSummary[]>();
+
+async function listSkillsOf(store: KnowledgeStore): Promise<SkillSummary[]> {
+  const skills = await store.listSkills();
+  lastSkills.set(store, skills);
+  return skills;
+}
+
+// Whether the owner-only layer may be shown is part of the key: one side never stands in for the other.
+const noteSideKey = (input: BuildKnowledgeContextInput) => `${input.store.dir}\0${input.scopeId}\0${input.ownerPrivate === true}`;
+
+async function listNoteSide(input: BuildKnowledgeContextInput): Promise<NoteSide> {
+  const candidates = await (input.candidates ?? noteCandidates(input.store, input.scopeId, { ownerPrivate: input.ownerPrivate }));
+  // This chat's own notes, the most read first: its raw notes not folded in yet, then the layer sub-topics its knowledge went into.
+  const ownNotes = [...input.store.rankNotes(candidates.own), ...input.store.rankNotes(candidates.concerned)];
+  // A layer sub-topic's files (its parts, its cases, its global-owner side) count as one, listed together.
+  const partsOf = topicGroups([...ownNotes, ...candidates.global]);
+  const ownGroups = [...new Set(ownNotes.map((note) => partsOf.get(note)!))];
+  const side: NoteSide = {
+    keptNotes: ownGroups.slice(0, OWN_NOTES).flat(),
+    directories: candidates.topics,
+    topics: await topicMap(candidates.topics).catch(() => []),
+    dropped: ownGroups.length > OWN_NOTES,
+  };
+  const key = noteSideKey(input);
+  lastNoteSide.delete(key);
+  lastNoteSide.set(key, side);
+  if (lastNoteSide.size > MAX_LAST_NOTE_SIDES) lastNoteSide.delete(lastNoteSide.keys().next().value!);
+  return side;
 }
 
 /** `buildKnowledgeContext`'s `nativeSkillDirs` for an agent kind (none when it lists no skills). */
