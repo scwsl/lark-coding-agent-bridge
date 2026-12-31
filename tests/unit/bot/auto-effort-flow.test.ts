@@ -166,6 +166,79 @@ describe('startAutoEffort', () => {
   });
 });
 
+describe('startAutoEffort command start', () => {
+  beforeEach(() => {
+    classifyMock.mockReset();
+  });
+  const CONFIRM = '[card-click] {"skill":"antelope:jira-dev","action":"confirm","key":"ANTELOPE-1","form_value":{"supplement_text":""}}';
+  const OPENING = '【任务开发群 · 开工】/jira-dev https://alphaess.atlassian.net/browse/ANTELOPE-1\n\n主人在私聊里要求开工。';
+
+  it('starts /release-flow and /jira-dev on xhigh however low they are rated', async () => {
+    classifyMock.mockResolvedValue({ rung: 0, reason: '按技能跑固定流程' });
+    for (const text of ['/release-flow v1.13.2', '/antelope:jira-dev ANTELOPE-1', '@Occam /jira-dev ANTELOPE-1', OPENING, CONFIRM]) {
+      expect(await plan(new AutoEffortStore(), { texts: [text] }).pick(undefined, false), text).toMatchObject({ label: 'xhigh', via: 'fresh' });
+    }
+  });
+
+  it('still lets the rating go higher, and a typed prefix win', async () => {
+    classifyMock.mockResolvedValue({ rung: 3 });
+    expect(await plan(new AutoEffortStore(), { texts: ['/jira-dev ANTELOPE-1'] }).pick(undefined, false)).toMatchObject({ label: 'max' });
+    expect(await plan(new AutoEffortStore(), { texts: ['/medium /jira-dev ANTELOPE-1'] }).pick(undefined, false)).toMatchObject({
+      label: 'medium',
+      via: 'forced',
+    });
+  });
+
+  it('lifts a running conversation too, rated or not, and leaves what follows to the rating', async () => {
+    const store = new AutoEffortStore();
+    store.set('p2p:ou_owner', { rung: 0, downVotes: 0, handle: 'sess-1' });
+    classifyMock.mockResolvedValue(undefined);
+    const click = plan(store, { texts: [CONFIRM] });
+    expect(await click.pick('sess-1', false)).toMatchObject({ label: 'xhigh', via: 'up', from: 'medium' });
+    click.finish({ handle: 'sess-1', terminal: 'done', durationMs: 60_000 });
+    classifyMock.mockResolvedValue({ rung: 0 });
+    expect(await plan(store).pick('sess-1', false)).toMatchObject({ label: 'medium', via: 'down' });
+  });
+
+  it('applies to everyone: the chat ceiling gives way for that message only', async () => {
+    const store = new AutoEffortStore();
+    const guest = { scope: 'group:oc_x', owner: false, chatType: 'group' as const, cap: 'high' as const };
+    classifyMock.mockResolvedValue({ rung: 3 });
+    const opener = plan(store, { ...guest, texts: ['/release-flow v1.13.2'] });
+    expect(await opener.pick(undefined, false)).toMatchObject({ label: 'xhigh' });
+    opener.finish({ handle: 'sess-1', terminal: 'interrupted', durationMs: 60_000 });
+    // Picked up again after a restart: still the same work.
+    expect(await plan(store, { ...guest, texts: ['[自动续跑] …'], resumed: true }).pick('sess-1', false)).toMatchObject({ label: 'xhigh' });
+    expect(await plan(store, guest).pick('sess-1', false)).toMatchObject({ label: 'high' });
+  });
+
+  it('keeps a late rating from undoing the start', async () => {
+    let settle!: (value: unknown) => void;
+    classifyMock.mockReturnValue(new Promise((resolve) => (settle = resolve)));
+    const store = new AutoEffortStore();
+    const p = plan(store, { texts: ['/release-flow v1.13.2'], ratingWaitMs: { followUp: 0, fresh: 0 } });
+    expect(await p.pick(undefined, false)).toMatchObject({ label: 'xhigh' });
+    settle({ rung: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.get('p2p:ou_owner')?.rung).toBe(2);
+  });
+
+  it('does not take other commands, other buttons or a mention of the skill for its start', async () => {
+    classifyMock.mockResolvedValue({ rung: 0 });
+    for (const text of [
+      '/release-flow-nantong v1.13.2',
+      '这个 /jira-dev 你觉得好用吗',
+      '【jira-dev · PR 看护】https://alphaess.atlassian.net/browse/ANTELOPE-1',
+      '[card-click] {"skill":"antelope:release-flow","action":"smoke"}',
+      '[card-click] {"skill":"antelope:deploy","action":"confirm"}',
+      '[card-click] {broken',
+      '/constructor 看一下这个词',
+    ]) {
+      expect(await plan(new AutoEffortStore(), { texts: [text] }).pick(undefined, false), text).toMatchObject({ label: 'medium' });
+    }
+  });
+});
+
 describe('startAutoEffort rating wait', () => {
   const noWait = { followUp: 0, fresh: 0 };
 

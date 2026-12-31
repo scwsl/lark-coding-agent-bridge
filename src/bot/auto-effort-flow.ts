@@ -1,9 +1,11 @@
 import {
   allowedRungs,
   classify,
+  commandStartRung,
   decideRung,
   forcedRung,
   isShortFollowUp,
+  maxEffort,
   type AutoEffortScopeState,
   type AutoEffortSettings,
   type AutoEffortStore,
@@ -113,7 +115,12 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
     forced = forcedRung(ladder, t);
     if (forced !== undefined) break;
   }
-  const short = input.resumed === true || isShortFollowUp(text, input.attachments);
+  // A command with a starting effort of its own (`/release-flow`) is never rated under it; a prefix the
+  // sender typed, or the rung of a task being picked up again, still wins.
+  const floor =
+    forced === undefined && input.resumed !== true ? commandStartRung(settings, input.texts) : undefined;
+  const atLeastFloor = (rung: number): number => Math.max(rung, floor?.rung ?? 0);
+  const short = input.resumed === true || (!floor && isShortFollowUp(text, input.attachments));
   const known = store.get(scope);
   const startedAt = now();
   const rating: Promise<ClassifierAnswer | undefined> =
@@ -158,7 +165,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         ladder,
         allowed,
         current: { rung: started.rung, downVotes: started.downVotes },
-        target: rated.rung,
+        target: atLeastFloor(rated.rung),
       });
       picked = { rung: next.rung, downVotes: next.downVotes };
       store.set(scope, { rung: next.rung, downVotes: next.downVotes, ...record }, now());
@@ -184,9 +191,13 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
         // A manual rung (Fable) is in only when this message's prefix named it,
         // or when a short follow-up ("继续") continues a run that was on it.
         const manual = forced ?? (short && current && ladder[current.rung]?.manual ? current.rung : undefined);
+        // The ceiling for runs the owner didn't start gives way to the command's own effort, and to
+        // the rung an interrupted run was already on.
+        const lifted = floor?.rung ?? (input.resumed && current ? current.rung : undefined);
+        const cap = input.cap && lifted !== undefined && ladder[lifted] ? maxEffort(input.cap, ladder[lifted].effort) : input.cap;
         const allowed = allowedRungs(ladder, {
           owner: input.owner,
-          ...(input.cap ? { cap: input.cap } : {}),
+          ...(cap ? { cap } : {}),
           blockedModels: blockedModels(),
           ...(manual !== undefined ? { manual } : {}),
         });
@@ -221,7 +232,13 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
             ladder,
             allowed,
             ...(current ? { current: { rung: current.rung, downVotes: current.downVotes } } : {}),
-            ...(rated ? { target: rated.rung } : current ? {} : { target: unratedStartRung(ladder) }),
+            ...(rated
+              ? { target: atLeastFloor(rated.rung) }
+              : current
+                ? floor
+                  ? { target: atLeastFloor(current.rung) }
+                  : {}
+                : { target: atLeastFloor(unratedStartRung(ladder)) }),
             ...(forced !== undefined ? { forced } : {}),
           });
           if (!settled.done) {
@@ -249,6 +266,7 @@ export function startAutoEffort(input: StartAutoEffortInput): AutoEffortPlan {
           via: decision.via,
           ...(from ? { from } : {}),
           ...(reason ? { reason } : {}),
+          ...(floor ? { floor: floor.command } : {}),
           short,
           ...(late ? { ratingPending: true } : {}),
           ...(failed ? { ratingFailed: true } : {}),

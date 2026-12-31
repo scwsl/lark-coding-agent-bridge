@@ -48,7 +48,23 @@ export interface AutoEffortSettings {
   timeoutMs: number;
   /** Percent of a rung's `quotaWindow` past which it is skipped. */
   quotaLine: number;
+  /** Commands whose work starts no lower than this effort (`/name`, lower case). */
+  commandStart: Readonly<Record<string, EffortLevel>>;
 }
+
+/**
+ * Commands the rating keeps placing too low: it sees a short command line and
+ * calls it a fixed procedure. In 2026-12 `/release-flow` opened on medium
+ * nearly every time and left gaps the owner had to chase message by message;
+ * from 12-18 on, 22 of 105 `/jira-dev` openings and confirmations ran on high.
+ * Set by the owner on 2026-12-31. `/jira-task` is `/jira-dev`'s old name.
+ * `autoEffort.commandStart` adds to or overrides them.
+ */
+export const DEFAULT_COMMAND_START: Readonly<Record<string, EffortLevel>> = {
+  '/release-flow': 'xhigh',
+  '/jira-dev': 'xhigh',
+  '/jira-task': 'xhigh',
+};
 
 export const DEFAULT_AUTO_EFFORT_LADDER: readonly AutoEffortRung[] = [
   {
@@ -226,6 +242,62 @@ export function forcedRung(ladder: readonly AutoEffortRung[], text: string): num
   const name = m[1]!.toLowerCase();
   const i = ladder.findIndex((r) => r.label.toLowerCase() === name);
   return i >= 0 ? i : undefined;
+}
+
+/** What may stand before a command on its line: the bot's name, a `【…】` label, a machine or rung prefix. */
+const BEFORE_COMMAND_RE = /^\s*(?:(?:@\S+|【[^】]{1,40}】|\/(?:从机|主机)(?=\s))\s*)*/;
+const CARD_CLICK_RE = /^\s*\[card-click\]\s*(\{.*\})\s*$/s;
+/** Card buttons that start a command's real work; its other buttons (pick a tester, ask) are rated like any message. */
+const CARD_START_ACTIONS = new Set(['confirm', 'supplement']);
+
+/** `/antelope:jira-dev`, `antelope:jira-dev` and `/jira-dev` are the same command. */
+function shortCommand(name: string): string {
+  return `/${name.toLowerCase().replace(/^\//, '').split(':').pop()}`;
+}
+
+/** The command of `table` a line opens with, or whose card button was clicked to start its work. */
+function startCommandOf(text: string, table: Readonly<Record<string, EffortLevel>>): string | undefined {
+  const click = CARD_CLICK_RE.exec(text);
+  if (click) {
+    try {
+      const value = JSON.parse(click[1]!) as { skill?: unknown; action?: unknown };
+      if (typeof value.skill !== 'string' || !CARD_START_ACTIONS.has(String(value.action))) return undefined;
+      const name = shortCommand(value.skill);
+      return Object.hasOwn(table, name) ? name : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  for (const line of text.replace(LEADING_RESOURCES_RE, '').split('\n')) {
+    const head = /^\/[\w:-]+/.exec(line.replace(BEFORE_COMMAND_RE, ''))?.[0];
+    if (head && Object.hasOwn(table, shortCommand(head))) return shortCommand(head);
+  }
+  return undefined;
+}
+
+/** The lowest rung a batch may run on because of the command it carries, and which command that is. */
+export function commandStartRung(
+  settings: Pick<AutoEffortSettings, 'ladder' | 'commandStart'>,
+  texts: readonly string[],
+): { rung: number; command: string } | undefined {
+  let best: { rung: number; command: string } | undefined;
+  for (const text of texts) {
+    const command = startCommandOf(text, settings.commandStart);
+    if (!command) continue;
+    const want = EFFORT_RANK[settings.commandStart[command]!] ?? 0;
+    let rung = 0;
+    settings.ladder.forEach((r, i) => {
+      if (r.manual || r.climbOnly || r.ownerOnly || r.model !== settings.ladder[0]?.model) return;
+      if ((EFFORT_RANK[r.effort] ?? 0) <= want) rung = i;
+    });
+    if (!best || rung > best.rung) best = { rung, command };
+  }
+  return best;
+}
+
+/** The higher of two efforts. */
+export function maxEffort(a: EffortLevel, b: EffortLevel): EffortLevel {
+  return (EFFORT_RANK[a] ?? 0) >= (EFFORT_RANK[b] ?? 0) ? a : b;
 }
 
 export function isShortFollowUp(text: string, attachments: number): boolean {
@@ -561,5 +633,15 @@ export function resolveAutoEffort(
       typeof timeout === 'number' && Number.isFinite(timeout) ? Math.min(Math.max(timeout, 3_000), 60_000) : 20_000,
     quotaLine:
       typeof pref.quotaLine === 'number' && pref.quotaLine > 0 && pref.quotaLine <= 100 ? pref.quotaLine : 90,
+    commandStart: { ...DEFAULT_COMMAND_START, ...validCommandStart(pref.commandStart) },
   };
+}
+
+function validCommandStart(raw: unknown): Record<string, EffortLevel> {
+  if (!raw || typeof raw !== 'object') return {};
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>)
+      .filter(([name, effort]) => name.trim() !== '' && EFFORT_LEVELS.includes(effort as EffortLevel))
+      .map(([name, effort]) => [shortCommand(name.trim()), effort as EffortLevel]),
+  );
 }

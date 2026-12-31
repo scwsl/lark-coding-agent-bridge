@@ -259,6 +259,19 @@ describe('resolveAutoEffort', () => {
     expect(s?.timeoutMs).toBe(60_000);
   });
 
+  it('adds to and overrides the commands with a starting effort, dropping what it cannot use', () => {
+    const s = resolveAutoEffort({
+      enabled: true,
+      commandStart: { '/antelope:Release-Flow': 'high', 'pr-deep-review': 'max', '/deploy': 'nonsense' as never },
+    });
+    expect(s?.commandStart).toEqual({
+      '/release-flow': 'high',
+      '/jira-dev': 'xhigh',
+      '/jira-task': 'xhigh',
+      '/pr-deep-review': 'max',
+    });
+  });
+
   it('keeps a valid custom ladder', () => {
     const s = resolveAutoEffort({
       enabled: true,

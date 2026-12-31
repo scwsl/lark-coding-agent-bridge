@@ -707,6 +707,12 @@ export interface AutoEffortPreference {
   timeoutMs?: number;
   /** A rung whose `quotaWindow` (Fable: its own weekly window) is this full on the run's account is skipped. Default 90. */
   quotaLine?: number;
+  /**
+   * The effort a command's work starts at, whatever the rating says below it
+   * and whoever sent it, e.g. `{ "/release-flow": "xhigh" }`. Adds to or
+   * overrides the built-in ones (`DEFAULT_COMMAND_START`).
+   */
+  commandStart?: Record<string, EffortLevel>;
 }
 
 export interface SmartSessionTuning {
