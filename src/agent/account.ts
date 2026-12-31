@@ -11,6 +11,7 @@ import {
   expiringFirstNote,
   findAccountRow,
   findPausedAccount,
+  loginTwinNote,
   GRACE_LINE,
   parseSwitchQuery,
   pausedNote,
@@ -160,6 +161,7 @@ export async function agentAccountsTable(
   const failed = await refreshAllQuota(pool);
   const rows = accountRows(pool, await claudeAccountName(), Date.now(), view);
   const paused = pausedNote(pool, view);
+  const twin = loginTwinNote(pool, view);
   const offDay = offDayNote(pool);
   const expiring = expiringFirstNote(rows);
   const stagger = staggerNote(currentStaggerPlan(pool), rows);
@@ -169,6 +171,7 @@ export async function agentAccountsTable(
     accountsTable(rows),
     ...(expiring ? ['', expiring] : []),
     ...(stagger ? ['', stagger] : []),
+    ...(twin ? ['', twin] : []),
     ...(paused ? ['', paused] : []),
     ...(offDay ? ['', offDay] : []),
     '',

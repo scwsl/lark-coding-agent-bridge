@@ -87,6 +87,12 @@ export function pausedNote(pool: ClaudeAccountPool, view: AccountNameView = {}):
   return `⏸ 已暂停：${names.join('、')}，期间不参与选号，到期自动恢复。`;
 }
 
+/** `🔑 CLI 现在登录的是 仕龙（backup）…` — why the CLI's own login has no row; undefined when it has one. */
+export function loginTwinNote(pool: ClaudeAccountPool, view: AccountNameView = {}): string | undefined {
+  const twin = pool.loginTwin();
+  return twin && `🔑 CLI 现在登录的是 ${displayName(twin, undefined, view, 'happy')}（${twin.id}）的账户，两边共用一份额度，只算一行。`;
+}
+
 /** A paused account by id or label, ignoring case: why a switch by name may not go to it. */
 export function findPausedAccount(
   pool: ClaudeAccountPool,

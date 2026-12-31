@@ -8,7 +8,8 @@ import type { QuotaReading, QuotaWindow } from '../quota-window';
 import { isOffDay, refreshHolidays } from './off-days';
 import { defaultAccountsConfig, readAccountsConfig } from './accounts-config';
 import { type AccountQuotaState, type ClaudeAccountEntry, type ClaudeAccountsConfig, type ClaudeAccountsPaths, DEFAULT_ACCOUNT_ID, GRACE_LINE, type LineCap, type PickedAccount, type SwitchLines, UNKNOWN_RESET_MS, WINDOW_KINDS, WINDOW_LABELS, type WindowKind, accountSecretId, claudeAccountsPaths, graceMs, isPausedEntry } from './accounts-model';
-import { switchToAccount, withMain } from './accounts-config';
+import { claudeAccountName } from './account';
+import { loginName, switchToAccount, withMain } from './accounts-config';
 import { type AccountWindowView, STICKY_MARGIN, switchScore, windowsKnown, withCap } from './accounts-score';
 import { AccountScheduler, settledWrites } from './accounts-scheduling';
 import { type TaskSize, isBigSize, sizeRank } from './task-size';
@@ -18,6 +19,8 @@ export interface ClaudeAccountPoolOptions {
   now?: () => number;
   /** Decrypt one token. Injected in tests. */
   readSecret?: (id: string) => Promise<string | undefined>;
+  /** Who the CLI is logged in as. Injected in tests; undefined when it cannot be told. */
+  readLogin?: () => Promise<string | undefined>;
   /** `now` is a rest day ({@link ClaudeAccountsConfig.offDayLines}). Injected in tests; else `off-days.ts`. */
   isOffDay?: (now: number) => boolean;
 }
@@ -28,6 +31,8 @@ export class ClaudeAccountPool {
   private config: ClaudeAccountsConfig = defaultAccountsConfig();
   private configStamp: number | undefined;
   private tokens = new Map<string, string>();
+  /** Who the CLI is logged in as, by the last answer it gave. */
+  private login: string | undefined;
   private absent: ReadonlySet<string> = new Set();
   private state: Record<string, AccountQuotaState> | undefined;
   private writing: Promise<void> = Promise.resolve();
@@ -59,6 +64,7 @@ export class ClaudeAccountPool {
   /** Re-read the account list when its file changed and decrypt the tokens. Never throws. */
   async refresh(): Promise<void> {
     this.loadState();
+    await this.followLogin();
     if ((this.config.offDayLines || this.config.offDayGraceHours) && !this.opts.isOffDay) refreshHolidays(this.holidaysDir, this.now());
     let stamp = 0;
     try {
@@ -81,6 +87,42 @@ export class ClaudeAccountPool {
     this.config = config;
     this.tokens = tokens;
     this.configStamp = stamp;
+  }
+
+  /**
+   * The CLI's login may have changed hands since: what was read of the last
+   * one's quota says nothing about the new one's.
+   */
+  private async followLogin(): Promise<void> {
+    const answer = await this.opts.readLogin?.().catch(() => undefined);
+    const login = answer && loginName(answer);
+    if (!login) return;
+    this.login = login;
+    const all = this.loadState();
+    const before = all[DEFAULT_ACCOUNT_ID];
+    if (before?.login === login) return;
+    if (before?.login !== undefined) {
+      log.info('claude-accounts', 'login-changed', { from: before.login, to: login });
+      this.scheduler.forget(DEFAULT_ACCOUNT_ID);
+      delete all[DEFAULT_ACCOUNT_ID];
+    }
+    // Not yet read (`updatedAt` 0): the next pick or `/accounts` reads it.
+    all[DEFAULT_ACCOUNT_ID] = { ...(before && before.login === undefined ? before : { windows: {}, updatedAt: 0 }), login };
+    this.persist();
+  }
+
+  /**
+   * The entry the CLI's own login is a second way into: same person, same
+   * quota. It stands for both — its token works on either machine — so
+   * `default` sits out; a pause on it holds for both.
+   */
+  loginTwin(): PickedAccount | undefined {
+    if (!this.login) return undefined;
+    const now = this.now();
+    const entry = this.config.accounts.find(
+      (a) => a.id !== DEFAULT_ACCOUNT_ID && a.login === this.login && (isPausedEntry(a, now) || (this.tokens.has(a.id) && !this.absent.has(a.id))),
+    );
+    return entry && this.toPicked(entry);
   }
 
   /** The 5-hour windows are kept staggered (see `window-stagger.ts`); on unless the owner turned it off. */
@@ -181,7 +223,9 @@ export class ClaudeAccountPool {
    */
   accounts(): PickedAccount[] {
     const now = this.now();
+    const twin = this.loginTwin();
     return this.config.accounts
+      .filter((a) => !(twin && a.id === DEFAULT_ACCOUNT_ID))
       .filter((a) => (a.id === DEFAULT_ACCOUNT_ID || this.tokens.has(a.id)) && !this.absent.has(a.id))
       .filter((a) => !isPausedEntry(a, now))
       .map((a) => this.toPicked(a));
@@ -577,10 +621,13 @@ export class ClaudeAccountPool {
 
   private toPicked(entry: ClaudeAccountEntry): PickedAccount {
     const token = this.tokens.get(entry.id);
+    // The CLI's login is somebody else's by now: its names are not theirs.
+    const lent = entry.id === DEFAULT_ACCOUNT_ID && entry.login !== undefined && this.login !== undefined && entry.login !== this.login;
+    const label = lent ? this.login : entry.label;
     return {
       id: entry.id,
-      ...(entry.label ? { label: entry.label } : {}),
-      ...(entry.nicknames ? { nicknames: entry.nicknames } : {}),
+      ...(label ? { label } : {}),
+      ...(entry.nicknames && !lent ? { nicknames: entry.nicknames } : {}),
       ...(entry.maxTaskSize ? { maxTaskSize: entry.maxTaskSize } : {}),
       env: token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {},
     };
@@ -613,7 +660,7 @@ export function claudeAccountPool(profileDir: string): ClaudeAccountPool {
   const key = resolve(profileDir);
   let pool = pools.get(key);
   if (!pool) {
-    pool = new ClaudeAccountPool({ paths: claudeAccountsPaths(key) });
+    pool = new ClaudeAccountPool({ paths: claudeAccountsPaths(key), readLogin: claudeAccountName });
     pools.set(key, pool);
   }
   return pool;

@@ -439,6 +439,14 @@ export class AccountScheduler {
     this.pendingUsd.set(account, pending);
   }
 
+  /** Drop what was learnt about the account: it is somebody else's now. */
+  forget(account: string): void {
+    delete this.load().k[account];
+    this.lastSeen.delete(account);
+    this.pendingUsd.delete(account);
+    this.persist();
+  }
+
   private learn(account: string, kind: WindowKind, mark: WindowMark): void {
     const seen = this.lastSeen.get(account) ?? {};
     const prev = seen[kind];

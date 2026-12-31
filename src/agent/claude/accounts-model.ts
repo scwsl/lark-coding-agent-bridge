@@ -64,6 +64,15 @@ export interface ClaudeAccountEntry {
   id: string;
   /** Shown on the reply card's `Sponsor:` line. The CLI's own login reads its name from `claude auth status`. */
   label?: string;
+  /**
+   * The claude.ai login of whoever the account belongs to (the name before the
+   * `@`). The CLI's own login changes hands — the owner borrows a colleague's
+   * when short of quota — so it is told by login, not by its place in the list:
+   * logged in as somebody with an entry here, it is that entry and not a second
+   * account. On `default`: whose `label` and `nicknames` these are; anyone else
+   * goes by the login's own name.
+   */
+  login?: string;
   /** This account's own lines; a window left out follows the profile's. */
   lines?: Partial<SwitchLines>;
   /**
@@ -169,6 +178,8 @@ export interface AccountQuotaState {
   blockedUntil?: number;
   /** Epoch ms of the last report. */
   updatedAt: number;
+  /** On `default`: whose login the readings are of. */
+  login?: string;
 }
 
 export interface PickedAccount {

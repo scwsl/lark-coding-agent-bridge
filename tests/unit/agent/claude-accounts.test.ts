@@ -18,6 +18,7 @@ import {
   findAccountRow,
   findPausedAccount,
   pausedNote,
+  loginTwinNote,
   formatDaysHours,
   formatHoursMinutes,
   parseSwitchQuery,
@@ -257,6 +258,61 @@ describe('ClaudeAccountPool', () => {
     expect(lines[0]).toContain('额度用尽');
     expect(lines[1]).toContain('▶ **b-name**（备用 1，b；');
     expect(lines[1]).toContain('还没有运行记录');
+  });
+});
+
+describe('CLI 登录换人', () => {
+  async function lending(login: () => string | undefined, over: Record<string, unknown> = {}) {
+    const paths = claudeAccountsPaths(await tmp());
+    await writeFile(
+      paths.configFile,
+      JSON.stringify({
+        accounts: [
+          { id: 'default', label: '欧工', login: 'yu.ou', nicknames: { happy: '欧工' } },
+          { id: 'backup', label: '仕龙', login: 'Shi.Long@x.com', ...over },
+          { id: 'b2', label: '银玲', login: 'yin.ling' },
+        ],
+      }),
+    );
+    const pool = new ClaudeAccountPool({ paths, now: () => NOW, readSecret: async () => 'tok', readLogin: async () => login() });
+    pools.push(pool);
+    await pool.refresh();
+    return pool;
+  }
+  const names = (pool: ClaudeAccountPool) => pool.accounts().map((a) => a.label);
+
+  it('登的是池里已有的人就只算一份；登回本人、登了池外的人各按实际显示', async () => {
+    let login: string | undefined = 'shi.long';
+    const pool = await lending(() => login);
+    expect(names(pool)).toEqual(['仕龙', '银玲']);
+    expect(loginTwinNote(pool)).toContain('仕龙（backup）');
+    login = 'yu.ou';
+    await pool.refresh();
+    expect(names(pool)).toEqual(['欧工', '仕龙', '银玲']);
+    expect(loginTwinNote(pool)).toBeUndefined();
+    login = 'someone.else';
+    await pool.refresh();
+    expect(names(pool)).toEqual(['someone.else', '仕龙', '银玲']);
+    expect(pool.accounts()[0]!.nicknames).toBeUndefined();
+  });
+
+  it('换人后不沿用上一个人的读数；一时问不出是谁时不变', async () => {
+    let login: string | undefined = 'yu.ou';
+    const pool = await lending(() => login);
+    pool.observe('default', limit({ windows: [{ kind: 'seven_day', usedPercent: 95, resetsAt: NOW + HOUR }] }));
+    login = undefined;
+    await pool.refresh();
+    expect(pool.windowUsed('default', 'seven_day')).toBe(95);
+    login = 'someone.else';
+    await pool.refresh();
+    expect(pool.windowUsed('default', 'seven_day')).toBeUndefined();
+    expect(pool.reportedAt('default')).toBe(0);
+    expect(pool.hasRoom('default')).toBe(true);
+  });
+
+  it('主人暂停了某个人的账户，CLI 登的是他时也不用', async () => {
+    const pool = await lending(() => 'shi.long', { pausedUntil: NOW + HOUR });
+    expect(names(pool)).toEqual(['银玲']);
   });
 });
 

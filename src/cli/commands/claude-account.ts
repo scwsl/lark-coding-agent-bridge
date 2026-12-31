@@ -47,7 +47,7 @@ interface AccountCliOptions {
 
 export async function runClaudeAccountList(opts: AccountCliOptions = {}): Promise<void> {
   const appPaths = await resolveSecretProfilePaths(opts);
-  const pool = new ClaudeAccountPool({ paths: claudeAccountsPaths(appPaths.profileDir) });
+  const pool = new ClaudeAccountPool({ paths: claudeAccountsPaths(appPaths.profileDir), readLogin: claudeAccountName });
   await pool.refresh();
   const lines = pool.defaultLines;
   console.log(
@@ -130,19 +130,20 @@ function parseNicknameOptions(pairs: string[]): Partial<Record<NicknameMood, str
 
 export async function runClaudeAccountSet(
   id: string,
-  opts: AccountCliOptions & LineOptions & { label?: string; nickname?: string[]; clearNicknames?: boolean },
+  opts: AccountCliOptions & LineOptions & { label?: string; login?: string; nickname?: string[]; clearNicknames?: boolean },
 ): Promise<void> {
   const lines = parseLineOptions(opts, true);
   const nicknames = parseNicknameOptions(opts.nickname ?? []);
-  if (opts.label === undefined && !lines && !nicknames && !opts.clearNicknames) {
+  if (opts.label === undefined && opts.login === undefined && !lines && !nicknames && !opts.clearNicknames) {
     console.error(
-      '✗ 至少给一项：--label <名字>、--nickname <心情>=<称呼>、--clear-nicknames、--five-hour <百分比>、--weekly <百分比>（0 表示跟默认）',
+      '✗ 至少给一项：--label <名字>、--login <登录用户名>、--nickname <心情>=<称呼>、--clear-nicknames、--five-hour <百分比>、--weekly <百分比>（0 表示跟默认）',
     );
     process.exit(1);
   }
   const appPaths = await resolveSecretProfilePaths(opts);
   await updateAccount(claudeAccountsPaths(appPaths.profileDir), id, {
     ...(opts.label !== undefined ? { label: opts.label } : {}),
+    ...(opts.login !== undefined ? { login: opts.login } : {}),
     ...(lines ? { lines } : {}),
     ...(opts.clearNicknames ? { nicknames: null } : nicknames ? { nicknames } : {}),
   });

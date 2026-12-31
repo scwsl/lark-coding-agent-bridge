@@ -42,9 +42,10 @@ export function parseAccountsConfig(text: string): ClaudeAccountsConfig {
   const seen = new Set<string>();
   for (const item of Array.isArray(raw.accounts) ? raw.accounts : []) {
     if (!item || typeof item !== 'object') continue;
-    const { id, label, lines, boost, pausedUntil, nicknames, maxTaskSize } = item as {
+    const { id, label, login, lines, boost, pausedUntil, nicknames, maxTaskSize } = item as {
       id?: unknown;
       label?: unknown;
+      login?: unknown;
       nicknames?: unknown;
       lines?: unknown;
       boost?: unknown;
@@ -59,6 +60,7 @@ export function parseAccountsConfig(text: string): ClaudeAccountsConfig {
     accounts.push({
       id,
       ...(typeof label === 'string' && label.trim() ? { label: label.trim() } : {}),
+      ...(typeof login === 'string' && loginName(login) ? { login: loginName(login)! } : {}),
       ...(Object.keys(own).length > 0 ? { lines: own } : {}),
       ...(raised ? { boost: raised } : {}),
       ...(typeof pausedUntil === 'number' && Number.isFinite(pausedUntil) ? { pausedUntil } : {}),
@@ -69,6 +71,11 @@ export function parseAccountsConfig(text: string): ClaudeAccountsConfig {
   if (!seen.has(DEFAULT_ACCOUNT_ID)) accounts.unshift({ id: DEFAULT_ACCOUNT_ID });
   config.accounts = accounts;
   return config;
+}
+
+/** `Yu.Ou@x.com` / `yu.ou` → `yu.ou`: logins compare by the name before the `@`. */
+export function loginName(raw: string): string | undefined {
+  return raw.trim().split('@')[0]?.trim().toLowerCase() || undefined;
 }
 
 function isValidGraceHours(value: unknown): value is number {
@@ -160,6 +167,8 @@ export async function mutateAccountsConfig<T = ClaudeAccountsConfig>(
 
 export interface AccountChanges {
   label?: string;
+  /** Whose claude.ai login it is ({@link ClaudeAccountEntry.login}); empty drops it. */
+  login?: string;
   /** Per window; `0` drops the account's own line (back to the profile's). */
   lines?: Partial<Record<WindowKind, number>>;
   /** Pause the account until then (epoch ms); `null` resumes it now. */
@@ -271,6 +280,11 @@ function applyAccountChanges(config: ClaudeAccountsConfig, id: string, changes: 
   const entry = config.accounts.find((a) => a.id === id)!;
   const label = changes.label?.trim();
   if (label) entry.label = label;
+  if (changes.login !== undefined) {
+    const login = loginName(changes.login);
+    if (login) entry.login = login;
+    else delete entry.login;
+  }
   if (changes.nicknames === null) delete entry.nicknames;
   else if (changes.nicknames) {
     const merged: Nicknames = { ...entry.nicknames };

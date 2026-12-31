@@ -48,4 +48,4 @@ export { ClaudeAccountPool, claudeAccountPool } from './accounts-pool';
 export type { ClaudeAccountPoolOptions } from './accounts-pool';
 export { AccountScheduler, DEFAULT_SCHEDULING_MODE, DEFAULT_MAX_BIG_LOAD, DEFAULT_USD_PER_PERCENT, parseSchedulingConfig } from './accounts-scheduling';
 export type { SchedulingMode, SchedulingConfig, ScheduleChoice } from './accounts-scheduling';
-export { accountsReport, offDayNote, pausedNote, findPausedAccount, pausedRefusal, accountRows, formatHoursMinutes, formatDaysHours, accountsTable, expiringFirstNote, bestSwitchTarget, findAccountRow, switchBoost, parseSwitchQuery, switchRefusal } from './accounts-report';
+export { accountsReport, offDayNote, loginTwinNote, pausedNote, findPausedAccount, pausedRefusal, accountRows, formatHoursMinutes, formatDaysHours, accountsTable, expiringFirstNote, bestSwitchTarget, findAccountRow, switchBoost, parseSwitchQuery, switchRefusal } from './accounts-report';

@@ -352,6 +352,7 @@ claudeAccount
   .command('set <id>')
   .description("Change an account's name or switch lines (0 follows the default) without re-entering its token")
   .option('--label <name>', 'name shown as the reply card Sponsor')
+  .option('--login <name>', "whose claude.ai login it is (the name before the @), so the CLI's own login is recognised as this account; empty drops it")
   .option(
     '--nickname <mood=name>',
     "owner-only name by mood (高兴/兴奋/难过/委屈 or happy/excited/sad/wronged), repeatable; empty name drops it",
@@ -366,6 +367,7 @@ claudeAccount
       id: string,
       opts: {
         label?: string;
+        login?: string;
         nickname?: string[];
         clearNicknames?: boolean;
         fiveHour?: string;
