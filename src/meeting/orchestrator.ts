@@ -301,6 +301,7 @@ async function runMeetingAgent(
   // Who the run is for, for scripts it runs (the device-command ledger): a
   // meeting run acts as the bot owner (see `actorId` below).
   const runContextFile = writeRunContext(paths.profileDir, {
+    noReplyCheck: true,
     scope: scopeId,
     chatId: session.originChatId ?? '',
     mode: 'group',

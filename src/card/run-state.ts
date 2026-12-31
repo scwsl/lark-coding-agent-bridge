@@ -68,7 +68,43 @@ export interface RunState {
    * is not over: the process works on and reports back in a later turn.
    */
   background?: number;
+  /** 收尾检查撤下的那版回复：重核后说不用改（{@link REPLY_OK_MARKER}）或没再给出回复时放回去。 */
+  withdrawn?: Block[];
 }
+
+/** agent 重核后认为原回复不用改时只回这一行（bin/reply-check-hook.mjs 里告诉它的）。 */
+export const REPLY_OK_MARKER = '[[REPLY_OK]]';
+
+/** 撤下最后一次工具调用之后写的回复；bridge 自己插的提示留着。 */
+function withdrawReply(state: RunState): RunState {
+  let start = state.blocks.length;
+  while (start > 0 && state.blocks[start - 1]?.kind !== 'tool') start--;
+  const isReply = (b: Block): boolean => b.kind === 'text' && !b.note;
+  const tail = closeStreamingText(state.blocks.slice(start));
+  const withdrawn = tail.filter(isReply);
+  if (withdrawn.length === 0) return state;
+  return { ...state, blocks: [...state.blocks.slice(0, start), ...tail.filter((b) => !isReply(b))], withdrawn, footer: 'thinking' };
+}
+
+/** 一轮结束时收尾：新的一版够完整就用新的，否则把撤下的那版放回去。 */
+function settleWithdrawn(state: RunState): RunState {
+  const { withdrawn, ...rest } = state;
+  if (!withdrawn) return state;
+  const textOf = (blocks: readonly Block[]): string => blocks.map((b) => (b.kind === 'text' && !b.note ? b.content : '')).join('');
+  let start = rest.blocks.length;
+  while (start > 0 && rest.blocks[start - 1]?.kind !== 'tool') start--;
+  const said = textOf(rest.blocks.slice(start)).trim();
+  // 只说不用改、什么都没说：原样放回。只补了一句更正（远短于原文）：原文在前，更正在后。
+  const unchanged = !said || said.includes(REPLY_OK_MARKER);
+  if (!unchanged && said.length >= textOf(withdrawn).length * REWRITE_MIN_SHARE) return rest;
+  const head = rest.blocks.slice(0, start);
+  const tail = rest.blocks.slice(start);
+  if (unchanged) return { ...rest, blocks: [...head, ...tail.filter((b) => b.kind !== 'text' || b.note), ...withdrawn] };
+  return { ...rest, blocks: [...head, ...withdrawn, { kind: 'text', content: '\n\n', streaming: false }, ...tail] };
+}
+
+/** 重写的一版至少有原文这么大比例才算完整重写。 */
+const REWRITE_MIN_SHARE = 0.4;
 
 export const initialState: RunState = {
   blocks: [],
@@ -107,6 +143,9 @@ export function reduce(state: RunState, evt: AgentEvent): RunState {
 
     case 'final_text':
       return { ...state, finalText: evt.content };
+
+    case 'reply_withdrawn':
+      return withdrawReply(state);
 
     case 'thinking': {
       return {
@@ -211,6 +250,7 @@ export function reduce(state: RunState, evt: AgentEvent): RunState {
     }
 
     case 'error': {
+      state = settleWithdrawn(state);
       const terminal =
         evt.terminationReason === 'interrupted'
           ? 'interrupted'
@@ -231,6 +271,7 @@ export function reduce(state: RunState, evt: AgentEvent): RunState {
       return state.background === evt.count ? state : { ...state, background: evt.count };
 
     case 'done': {
+      state = settleWithdrawn(state);
       const terminal =
         evt.terminationReason === 'interrupted'
           ? 'interrupted'

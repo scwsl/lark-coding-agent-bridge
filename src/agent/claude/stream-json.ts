@@ -73,6 +73,14 @@ function textOf(content: ContentBlock[] | undefined): string {
     .trim();
 }
 
+/** How Claude Code echoes the block of our Stop hook (the reason written in bin/reply-check-hook.mjs). */
+const REPLY_CHECK_FEEDBACK = 'Stop hook feedback:\n【收尾检查】';
+
+/** A user message's content is a plain string in some versions. */
+function blocksOf(content: ContentBlock[] | string): ContentBlock[] {
+  return typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+}
+
 export function* translateEvent(raw: unknown): Generator<AgentEvent> {
   if (!raw || typeof raw !== 'object') return;
   const evt = raw as ClaudeRawEvent;
@@ -183,6 +191,10 @@ export function* translateEvent(raw: unknown): Generator<AgentEvent> {
   }
 
   if (evt.type === 'user' && evt.message?.content) {
+    if (textOf(blocksOf(evt.message.content)).startsWith(REPLY_CHECK_FEEDBACK)) {
+      yield { type: 'reply_withdrawn' };
+      return;
+    }
     for (const block of evt.message.content) {
       if (block.type === 'tool_result' && block.tool_use_id) {
         const output =

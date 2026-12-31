@@ -272,6 +272,7 @@ export async function handleCommentMention(deps: CommentDeps): Promise<void> {
       // Who the run is for, for scripts it runs (the device-command ledger).
       const commentOwnerRun = isCreator(controls, evt.operator.openId);
       const runContextFile = writeRunContext(paths.profileDir, {
+    noReplyCheck: true,
         scope: runScopeId,
         chatId: '',
         mode: 'group',

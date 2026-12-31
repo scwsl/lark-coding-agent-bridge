@@ -12,6 +12,11 @@ export type AgentEvent =
   | { type: 'thinking'; delta: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; output: string; isError: boolean }
+  /**
+   * 收尾检查（bin/reply-check-hook.mjs）拦下了刚写的最终回复，agent 会重核再答一遍：
+   * 刚才那版先撤下，不和新的一版拼在一起。
+   */
+  | { type: 'reply_withdrawn' }
   /** A message injected mid-run via `AgentRun.inject` was picked up by the agent. */
   | { type: 'supplement'; preview: string }
   /**

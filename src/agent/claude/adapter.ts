@@ -194,6 +194,8 @@ export class ClaudeAdapter implements AgentAdapter {
       opts.runContextFile ? topicSendHookSettings() : undefined,
       // 中途知识推送：工具调用后按 SN、帧、报错、技能再检索一次（bridge 的 kb.sock 在才装）。
       opts.runContextFile ? knowledgeHookSettings(opts.runContextFile) : undefined,
+      // 收尾检查：最终回复里反复犯过的几类错，没有依据就让 agent 重核一次。
+      opts.runContextFile ? replyCheckHookSettings(opts.runContextFile) : undefined,
     );
     const settingsFile = settings ? writeSettingsFile(settings) : undefined;
     if (settingsFile) args.push('--settings', settingsFile.path);
@@ -682,8 +684,19 @@ export function knowledgeHookSettings(
   };
 }
 
+/** 收尾检查（Stop 钩子）：开关和日志在 profile 目录（reply-check.json / reply-check.jsonl），改开关不用重启。 */
+export function replyCheckHookSettings(
+  runContextFile: string,
+  root: string = bridgeRoot(),
+  nodeBinary: string = process.execPath,
+): HookSettings {
+  const script = join(root, 'bin', 'reply-check-hook.mjs');
+  const profileDir = dirname(dirname(runContextFile));
+  return { hooks: { Stop: [{ hooks: [{ type: 'command', command: `"${nodeBinary}" "${script}" "${profileDir}"`, timeout: 15 }] }] } };
+}
+
 interface HookSettings {
-  hooks: { PreToolUse?: unknown[]; PostToolUse?: unknown[] };
+  hooks: { PreToolUse?: unknown[]; PostToolUse?: unknown[]; Stop?: unknown[] };
 }
 
 /** Pull an inline `--settings <json>` out of an argv list. */
@@ -696,13 +709,20 @@ function splitSettingsArg(argv: string[]): { args: string[]; settings?: HookSett
   };
 }
 
-/** One settings object carrying every PreToolUse hook given. */
+/** One settings object carrying every hook given. */
 export function mergeHookSettings(...parts: (HookSettings | undefined)[]): HookSettings | undefined {
   const present = parts.filter((p): p is HookSettings => Boolean(p));
   if (present.length === 0) return undefined;
   const pre = present.flatMap((p) => p.hooks?.PreToolUse ?? []);
   const post = present.flatMap((p) => p.hooks?.PostToolUse ?? []);
-  return { hooks: { ...(pre.length > 0 ? { PreToolUse: pre } : {}), ...(post.length > 0 ? { PostToolUse: post } : {}) } };
+  const stop = present.flatMap((p) => p.hooks?.Stop ?? []);
+  return {
+    hooks: {
+      ...(pre.length > 0 ? { PreToolUse: pre } : {}),
+      ...(post.length > 0 ? { PostToolUse: post } : {}),
+      ...(stop.length > 0 ? { Stop: stop } : {}),
+    },
+  };
 }
 
 function writeSettingsFile(settings: object): { path: string; cleanup: () => void } {

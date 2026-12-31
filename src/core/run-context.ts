@@ -17,6 +17,8 @@ import { log } from './logger';
  * the ones not touched for a week ({@link pruneRunContexts}).
  */
 export interface RunContext {
+  /** 这一轮的答复不走卡片（云文档评论、会议发言），收尾检查撤不回已写的文字，不检查。 */
+  noReplyCheck?: true;
   scope: string;
   chatId: string;
   /** p2p = private chat (Alice's entry lands here too), group, or a topic. */
