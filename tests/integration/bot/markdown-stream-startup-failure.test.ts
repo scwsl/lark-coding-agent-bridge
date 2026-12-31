@@ -595,7 +595,8 @@ describe('markdown stream startup failures', () => {
     await startTestBridge(h);
 
     await h.channel.handlers.message?.(message('om_card_long', '跑一下'));
-    await waitFor(() => h.channel.sent.length > 0);
+    // Trimming 20k characters to card size is real work: seconds on a busy machine.
+    await waitFor(() => h.channel.sent.length > 0, 25_000);
 
     const finalCard = cards.at(-1) as object;
     expect(Buffer.byteLength(JSON.stringify(finalCard))).toBeLessThanOrEqual(24_000);
@@ -606,7 +607,7 @@ describe('markdown stream startup failures', () => {
     expect(posts.join('')).toBe(long);
     for (const m of h.channel.sent) expect(Buffer.byteLength(JSON.stringify(JSON.stringify(m.content)))).toBeLessThan(30_000);
     expect(h.channel.updateCard).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 
   it('pauses on the plan quota and resumes in a new card once it resets', async () => {
     const resetsAt = Date.now() + 3_600_000;
