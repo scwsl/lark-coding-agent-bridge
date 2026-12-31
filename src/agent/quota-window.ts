@@ -42,12 +42,31 @@ export function fullestQuotaWindow(reading: QuotaReading): QuotaWindow | undefin
   return [...reading.windows].sort((a, b) => b.usedPercent - a.usedPercent)[0];
 }
 
+/**
+ * One window line of `claude -p "/usage"`. What stands between the percentage
+ * and the reset is wording that changes with the CLI (2.1.358 put `2h of 5h` /
+ * `day 3 of 7` there), so any such part is skipped.
+ */
+export function parseUsageLine(line: string): { scope: string; usedPercent: number; resets?: string } | undefined {
+  const match = /^\s*Current ([^:]+?):\s*(\d+(?:\.\d+)?)%\s*used\b(.*)$/.exec(line);
+  if (!match) return undefined;
+  const resets = /·\s*resets\s+(.+?)\s*$/.exec(match[3]!)?.[1];
+  return { scope: match[1]!.trim(), usedPercent: Number(match[2]), ...(resets ? { resets } : {}) };
+}
+
+/** `Jan 5, 2027 at 9am` → `Jan 5 at 9am` and 2027: the CLI names the year of a reset in another one. */
+export function takeYear(resets: string): { text: string; year?: number } {
+  const match = /^([A-Za-z]{3}[a-z]*\.?\s+\d{1,2}),?\s+(\d{4})\b,?/.exec(resets);
+  return match ? { text: match[1]! + resets.slice(match[0].length), year: Number(match[2]) } : { text: resets };
+}
+
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 /**
  * When a window resets, as epoch ms: an ISO time (Codex) or Claude's wording —
- * `Oct 20 at 9am (Asia/Shanghai)`, `Oct 18, 2:59pm (Asia/Shanghai)`. The year
- * is the one that puts it closest after `now`. Undefined when unparseable.
+ * `Oct 20 at 9am (Asia/Shanghai)`, `Oct 18, 2:59pm (Asia/Shanghai)`,
+ * `Jan 5, 2027 at 9am (Asia/Shanghai)`. A year left out is the one that puts it
+ * closest after `now`. Undefined when unparseable.
  */
 export function quotaResetAt(resets: string | undefined, now: number): number | undefined {
   if (!resets) return undefined;
@@ -56,7 +75,8 @@ export function quotaResetAt(resets: string | undefined, now: number): number | 
     const at = Date.parse(text);
     return Number.isFinite(at) ? at : undefined;
   }
-  const match = /^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(?:\(([^)]+)\))?/i.exec(text);
+  const { text: dated, year: givenYear } = takeYear(text);
+  const match = /^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(?:\(([^)]+)\))?/i.exec(dated);
   if (!match) return undefined;
   const month = MONTHS.indexOf(match[1]!.toLowerCase());
   if (month < 0) return undefined;
@@ -65,7 +85,7 @@ export function quotaResetAt(resets: string | undefined, now: number): number | 
   const minute = Number(match[4] ?? 0);
   const zone = match[6]?.trim() || 'UTC';
   const year = new Date(now).getUTCFullYear();
-  const candidates = [year - 1, year, year + 1]
+  const candidates = (givenYear !== undefined ? [givenYear] : [year - 1, year, year + 1])
     .map((y) => zonedTime(y, month, Number(match[2]), hour, minute, zone))
     .filter((at): at is number => at !== undefined);
   // Resets lie ahead; allow a day of slack for a reading taken just before one.

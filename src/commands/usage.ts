@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os';
+import { parseUsageLine, takeYear } from '../agent/quota-window';
 import { spawnProcess } from '../platform/spawn';
 
 /** One plan limit window as Claude Code's `/usage` reports it. */
@@ -17,7 +18,6 @@ export interface ParsedUsage {
   details: string;
 }
 
-const WINDOW_RE = /^(Current session|Current week \(([^)]+)\)):\s*(\d+)% used\s*·\s*resets\s+(.+?)\s*$/;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
@@ -32,12 +32,13 @@ export function parseClaudeUsage(text: string): ParsedUsage {
   let detailsStart = -1;
   lines.forEach((line, i) => {
     const trimmed = line.trim();
-    const m = WINDOW_RE.exec(trimmed);
-    if (m) {
+    const window = parseUsageLine(trimmed);
+    const week = window && /^week \(([^)]+)\)$/.exec(window.scope)?.[1];
+    if (window && (week || window.scope === 'session')) {
       windows.push({
-        label: m[2] ? `本周（${m[2] === 'all models' ? '全部模型' : m[2]}）` : '当前 5 小时窗口',
-        percent: Number(m[3]),
-        resets: formatReset(m[4] ?? ''),
+        label: week ? `本周（${week === 'all models' ? '全部模型' : week}）` : '当前 5 小时窗口',
+        percent: window.usedPercent,
+        resets: formatReset(window.resets ?? ''),
       });
     } else if (/^You are currently using/i.test(trimmed)) {
       source = trimmed;
@@ -51,7 +52,7 @@ export function parseClaudeUsage(text: string): ParsedUsage {
 
 /** `Oct 6 at 8:59am (Asia/Shanghai)` → `10-06 08:59`. */
 export function formatReset(raw: string): string {
-  const m = /^([A-Z][a-z]{2})\s+(\d{1,2})\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(raw.trim());
+  const m = /^([A-Z][a-z]{2})\s+(\d{1,2})\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(takeYear(raw.trim()).text);
   if (!m) return raw.trim();
   const month = MONTHS.indexOf(m[1]!) + 1;
   if (month === 0) return raw.trim();

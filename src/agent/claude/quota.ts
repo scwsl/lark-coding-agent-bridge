@@ -1,5 +1,5 @@
 import { runCapture } from '../../platform/capture';
-import { quotaResetAt, type QuotaReading, type QuotaReadOptions, type QuotaWindow } from '../quota-window';
+import { parseUsageLine, quotaResetAt, type QuotaReading, type QuotaReadOptions, type QuotaWindow } from '../quota-window';
 import { claudeAccountPool, FABLE_WINDOW, WINDOW_KINDS, WINDOW_LABELS, type ClaudeAccountPool, type WindowKind } from './accounts';
 
 /**
@@ -7,7 +7,7 @@ import { claudeAccountPool, FABLE_WINDOW, WINDOW_KINDS, WINDOW_LABELS, type Clau
  * command that prints the account's usage and starts no model turn. Output
  * (2026-10, real sample in tests/fixtures/claude-usage.txt):
  *
- *   Current session: 4% used · resets Oct 14, 3:19am (Asia/Shanghai)
+ *   Current session: 4% used · 2h of 5h · resets Oct 14, 3:19am (Asia/Shanghai)
  *   Current week (all models): 50% used · resets Oct 18, 2:59pm (Asia/Shanghai)
  *   Current week (Fable): 0% used · resets Oct 18, 3pm (Asia/Shanghai)
  *
@@ -95,21 +95,19 @@ function mostRoom(readings: QuotaReading[], window: 'any' | 'week' = 'any'): Quo
 
 /** `Current week (Fable): 12% used · resets …` → its percentage and reset (epoch ms); undefined when absent. */
 export function parseFableWeek(text: string, now = Date.now()): { usedPercent: number; resetsAt?: number } | undefined {
-  const match = /^\s*Current week \(Fable\):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$/m.exec(text);
-  if (!match) return undefined;
-  const resetsAt = match[2] ? quotaResetAt(match[2], now) : undefined;
-  return { usedPercent: Number(match[1]), ...(resetsAt !== undefined ? { resetsAt } : {}) };
+  const line = text.split('\n').map(parseUsageLine).find((l) => l?.scope === 'week (Fable)');
+  if (!line) return undefined;
+  const resetsAt = quotaResetAt(line.resets, now);
+  return { usedPercent: line.usedPercent, ...(resetsAt !== undefined ? { resetsAt } : {}) };
 }
 
 export function parseClaudeUsage(text: string): QuotaWindow[] {
   const windows: QuotaWindow[] = [];
   for (const raw of text.split('\n')) {
-    const match = /^\s*Current ([^:]+?):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$/.exec(raw);
-    if (!match) continue;
-    const scope = match[1]!.trim();
-    const label = scope === 'session' ? '5 小时窗口' : scope === 'week (all models)' ? '本周' : undefined;
-    if (!label) continue;
-    windows.push({ label, usedPercent: Number(match[2]), ...(match[3] ? { resets: match[3] } : {}) });
+    const line = parseUsageLine(raw);
+    const label = line?.scope === 'session' ? '5 小时窗口' : line?.scope === 'week (all models)' ? '本周' : undefined;
+    if (!line || !label) continue;
+    windows.push({ label, usedPercent: line.usedPercent, ...(line.resets ? { resets: line.resets } : {}) });
   }
   return windows;
 }

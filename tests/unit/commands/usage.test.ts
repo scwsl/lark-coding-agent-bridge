@@ -27,6 +27,16 @@ afterEach(async () => {
 });
 
 describe('/usage', () => {
+  it('新文案（CLI 2.1.358）：跳过中间的进度，跨年的重置时间照常显示', () => {
+    const parsed = parseClaudeUsage(
+      'Current session: 0% used · 2h of 5h · resets Dec 31 at 4:50pm (Asia/Shanghai)\nCurrent week (all models): 6% used · day 3 of 7 · resets Jan 5, 2027 at 9am (Asia/Shanghai)\n',
+    );
+    expect(parsed.windows).toEqual([
+      { label: '当前 5 小时窗口', percent: 0, resets: '12-31 16:50' },
+      { label: '本周（全部模型）', percent: 6, resets: '01-05 09:00' },
+    ]);
+  });
+
   it('parses the limit windows and keeps the breakdown verbatim', () => {
     const parsed = parseClaudeUsage(SAMPLE);
     expect(parsed.windows).toEqual([

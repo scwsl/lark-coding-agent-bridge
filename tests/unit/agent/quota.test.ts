@@ -2,8 +2,9 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseClaudeUsage, readClaudeQuota } from '../../../src/agent/claude/quota.js';
+import { parseClaudeUsage, parseFableWeek, readClaudeQuota, usageByKind } from '../../../src/agent/claude/quota.js';
 import { parseCodexRateLimits, readCodexQuota } from '../../../src/agent/codex/quota.js';
+import { quotaResetAt } from '../../../src/agent/quota-window.js';
 import { fullestQuotaWindow } from '../../../src/agent/quota.js';
 
 const FIXTURES = join(__dirname, '..', '..', 'fixtures');
@@ -33,6 +34,16 @@ describe('Claude quota', () => {
       { label: '本周', usedPercent: 50, resets: 'Oct 18, 2:59pm (Asia/Shanghai)' },
     ]);
     expect(fullestQuotaWindow({ windows })).toMatchObject({ label: '本周', usedPercent: 50 });
+  });
+
+  it('百分比和重置时间之间插了进度、跨年带年份的新文案（CLI 2.1.358）照样读得出', async () => {
+    const text = await readFile(join(FIXTURES, 'claude-usage-2.1.358.txt'), 'utf8');
+    const windows = parseClaudeUsage(text);
+    const byKind = usageByKind({ windows });
+    expect(windows.map((w) => w.usedPercent)).toEqual([0, 6]);
+    expect(byKind.seven_day?.resetsAt).toBe(Date.parse('2027-01-05T01:00:00Z'));
+    expect(quotaResetAt(windows[0]!.resets, Date.UTC(2026, 11, 31, 6))).toBe(Date.parse('2026-12-31T08:50:00Z'));
+    expect(parseFableWeek(text)).toEqual({ usedPercent: 0, resetsAt: Date.parse('2027-01-05T01:00:00Z') });
   });
 
   it('runs `claude -p /usage` and says nothing when the CLI cannot answer', { skip: process.platform === 'win32', timeout: 20_000 }, async () => {

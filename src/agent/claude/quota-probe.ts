@@ -91,6 +91,8 @@ export async function probeAccountQuota(pool: ClaudeAccountPool, account: Picked
     const result = await runCapture(binary, tmpdir(), ['-p', '/usage'], opts);
     const windows = result.ok ? parseClaudeUsage(result.stdout) : [];
     if (windows.length > 0) pool.observeUsage(account.id, usageByKind({ windows }));
+    // The CLI answered but the wording changed: readings would go stale without a word.
+    else if (result.ok) log.warn('claude-accounts', 'usage-unparsed', { id: account.id, text: result.stdout.slice(0, 400) });
     const fable = result.ok ? parseFableWeek(result.stdout) : undefined;
     if (fable) pool.observeModelWindow(account.id, FABLE_WINDOW, fable);
     log.info('claude-accounts', 'quota-probed', { id: account.id, via: 'usage', ok: windows.length > 0 });
