@@ -538,8 +538,14 @@ describe('guest tool grants', () => {
     expect(grantedToolsFor(grants, [], notBot)).toEqual([]);
   });
 
-  it('never grants anything when a bot is in the batch', () => {
+  it('grants a bot nothing unless it is listed as a bot', () => {
     expect(grantedToolsFor(grants, [msg('ou_a')], () => true)).toEqual([]);
+    const withBot = { ...grants, 'bot:ou_bot': ['mcp__jira__jira_create_issue'] };
+    const isBot = (m: NormalizedMessage): boolean => m.senderId === 'ou_bot';
+    expect(grantedToolsFor(withBot, [msg('ou_bot')], isBot)).toEqual(['mcp__jira__jira_create_issue']);
+    expect(grantedToolsFor(withBot, [msg('ou_bot')], notBot)).toEqual([]);
+    expect(grantedToolsFor(withBot, [msg('ou_a'), msg('ou_bot')], isBot)).toEqual(['mcp__jira__jira_create_issue']);
+    expect(grantedToolsFor(withBot, [msg('ou_c'), msg('ou_bot')], isBot)).toEqual([]);
   });
 
   it('lifts only the granted entries from the denied tools', () => {

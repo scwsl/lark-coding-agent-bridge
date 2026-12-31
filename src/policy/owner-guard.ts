@@ -532,15 +532,16 @@ export function claudeGuardArgs(
 
 /**
  * Tools and commands lifted for a guest run (`access.guestToolGrants`): only
- * those every sender in the batch was granted. A bot in the batch gets nothing.
+ * those every sender in the batch was granted. A bot gets nothing unless the
+ * owner listed it as a bot, under `bot:<open_id>`.
  */
 export function grantedToolsFor(
   grants: Readonly<Record<string, readonly string[]>> | undefined,
   batch: readonly NormalizedMessage[],
   isBot: (msg: NormalizedMessage) => boolean,
 ): string[] {
-  if (!grants || batch.length === 0 || batch.some(isBot)) return [];
-  const [first, ...rest] = batch.map((m) => grants[m.senderId] ?? []);
+  if (!grants || batch.length === 0) return [];
+  const [first, ...rest] = batch.map((m) => grants[isBot(m) ? `bot:${m.senderId}` : m.senderId] ?? []);
   return [...new Set(first)].filter((tool) => rest.every((tools) => tools.includes(tool)));
 }
 
