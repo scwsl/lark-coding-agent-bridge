@@ -164,24 +164,29 @@ export class KnowledgeStore {
    * scopes, name `<scope>/<topic>`. Only real files inside the directory.
    */
   async listNotes(scopeIds: readonly string[]): Promise<NoteFile[]> {
-    const out: NoteFile[] = [];
-    for (const scope of [...new Set(scopeIds.map(sanitizeScopeId))]) {
-      const dir = join(this.dir, 'notes', scope);
-      let entries;
-      try {
-        entries = await readdir(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries.filter((item) => item.isFile() && /^[a-z0-9][a-z0-9-]*\.md$/.test(item.name)).sort((a, b) => a.name.localeCompare(b.name))) {
+    // Side by side: there are thousands of notes, and on a loaded host every `stat` waits its turn.
+    const listed = await Promise.all([...new Set(scopeIds.map(sanitizeScopeId))].map((scope) => this.listScopeNotes(scope)));
+    return listed.flat();
+  }
+
+  private async listScopeNotes(scope: string): Promise<NoteFile[]> {
+    const dir = join(this.dir, 'notes', scope);
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const files = entries.filter((item) => item.isFile() && /^[a-z0-9][a-z0-9-]*\.md$/.test(item.name)).sort((a, b) => a.name.localeCompare(b.name));
+    return Promise.all(
+      files.map(async (entry) => {
         const path = join(dir, entry.name);
         const info = await stat(path).catch(() => undefined);
         // Birth time where the file system keeps one; dream edits notes in place, so it stays the day the note was written.
         const createdAt = info ? (info.birthtimeMs > 0 ? info.birthtimeMs : info.mtimeMs) : undefined;
-        out.push({ name: `${scope}/${entry.name.slice(0, -3)}`, path, ...(createdAt !== undefined ? { createdAt } : {}) });
-      }
-    }
-    return out;
+        return { name: `${scope}/${entry.name.slice(0, -3)}`, path, ...(createdAt !== undefined ? { createdAt } : {}) };
+      }),
+    );
   }
 
   /**
