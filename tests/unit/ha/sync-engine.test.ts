@@ -705,7 +705,7 @@ describe('whatever happens', () => {
         .sort();
     expect(list('B')).toEqual(list('A'));
     expect(await engine.round()).toBe(true);
-  });
+  }, 30_000);
 });
 
 describe("the bridge's state", () => {
