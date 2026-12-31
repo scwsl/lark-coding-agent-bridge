@@ -143,6 +143,29 @@ describe('CodexAdapter system prompt wiring', () => {
   });
 });
 
+describe('a prompt whose opening is shared between runs', () => {
+  const claudeStdin = async (opts: { sessionId?: string; promptCacheChars?: number }): Promise<unknown> => {
+    const child = fakeChild();
+    spawnMock.spawnProcess.mockReturnValue(child);
+    new ClaudeAdapter().run({ runId: 'r1', prompt: 'SHARED|own', cwd: '/tmp', ...opts });
+    return readFirstStreamJsonPrompt(child.stdin);
+  };
+
+  it('goes out as two blocks, the shared one with a cache mark, the text unchanged', async () => {
+    const content = await claudeStdin({ promptCacheChars: 7 });
+    expect(content).toEqual([
+      { type: 'text', text: 'SHARED|', cache_control: { type: 'ephemeral', ttl: '1h' } },
+      { type: 'text', text: 'own' },
+    ]);
+  });
+
+  it('stays a plain string without a shared opening, and in a resumed conversation that already has it', async () => {
+    expect(await claudeStdin({})).toBe('SHARED|own');
+    expect(await claudeStdin({ promptCacheChars: 7, sessionId: 's1' })).toBe('SHARED|own');
+    expect(await claudeStdin({ promptCacheChars: 999 })).toBe('SHARED|own');
+  });
+});
+
 async function readAll(stream: PassThrough): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) {

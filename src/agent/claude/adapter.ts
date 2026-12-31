@@ -269,7 +269,8 @@ export class ClaudeAdapter implements AgentAdapter {
     child.stdin.on('error', (err) => {
       log.warn('agent', 'stdin-error', { message: err.message });
     });
-    input.write(opts.prompt);
+    // A resumed conversation already holds the shared opening.
+    input.write(opts.prompt, undefined, opts.sessionId ? undefined : opts.promptCacheChars);
 
     // Default 5s if caller didn't specify — claude often has live
     // subprocesses (lark-cli waiting for OAuth, long Bash, etc.) and the
@@ -368,6 +369,20 @@ export class ClaudeAdapter implements AgentAdapter {
 const NEXT_TURN_GUARD_MS = 30_000;
 
 /**
+ * The prompt as message content: a plain string, or — when its first
+ * `cacheChars` characters are shared with other runs — two blocks with a cache
+ * mark on the shared one. `ttl: '1h'` because Claude Code marks its own blocks
+ * that way and the API rejects a longer-lived mark after a shorter one.
+ */
+export function promptContent(prompt: string, cacheChars?: number): string | object[] {
+  if (!cacheChars || cacheChars <= 0 || cacheChars >= prompt.length) return prompt;
+  return [
+    { type: 'text', text: prompt.slice(0, cacheChars), cache_control: { type: 'ephemeral', ttl: '1h' } },
+    { type: 'text', text: prompt.slice(cacheChars) },
+  ];
+}
+
+/**
  * The streaming stdin of one claude process, plus the bookkeeping that decides
  * when the run is really over. Every message written carries a uuid, and
  * `--replay-user-messages` echoes it back once claude actually consumes it —
@@ -385,7 +400,7 @@ class ClaudeInput {
 
   constructor(private readonly stdin: Writable) {}
 
-  write(prompt: string, preview?: string): boolean {
+  write(prompt: string, preview?: string, cacheChars?: number): boolean {
     if (this.closed || this.stdin.destroyed || this.stdin.writableEnded) return false;
     const uuid = randomUUID();
     this.unread.set(uuid, preview);
@@ -394,7 +409,7 @@ class ClaudeInput {
       uuid,
       session_id: '',
       parent_tool_use_id: null,
-      message: { role: 'user', content: prompt },
+      message: { role: 'user', content: promptContent(prompt, cacheChars) },
     });
     this.stdin.write(`${line}\n`, 'utf8');
     return true;

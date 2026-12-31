@@ -132,6 +132,14 @@ export interface RunPlacement {
 export interface AgentRunOptions {
   runId: string;
   prompt: string;
+  /**
+   * The first this-many characters of `prompt` are the same in a series
+   * of runs. Claude Code only caches up to the end of a message, so a shared
+   * opening is billed again in full every time unless it is a block of its
+   * own with a cache mark; the Claude adapter splits the prompt there. The
+   * text itself is unchanged, and other adapters ignore this.
+   */
+  promptCacheChars?: number;
   cwd?: string;
   sessionId?: string;
   threadId?: string;

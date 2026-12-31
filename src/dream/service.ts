@@ -1115,7 +1115,14 @@ export class DreamService {
       requireArgumentHint: ctx.requireArgumentHint,
       skillProjects: ctx.skillProjects,
     });
-    const answer = await this.runAgent(`dream:${batch}:${ordinal + 1}`, built.prompt, ctx.actor, ctx.remainingMs, ctx.signal);
+    const answer = await this.runAgent(
+      `dream:${batch}:${ordinal + 1}`,
+      built.prompt,
+      ctx.actor,
+      ctx.remainingMs,
+      ctx.signal,
+      built.sharedChars,
+    );
     if ('error' in answer) return answer;
     const parsed = parseDreamOutput(answer.text);
     if ('error' in parsed) return { error: `模型输出不合格：${parsed.error}` };
@@ -1291,6 +1298,7 @@ export class DreamService {
     actor: DreamActor,
     timeoutMs: number,
     signal: AbortSignal,
+    promptCacheChars?: number,
   ): Promise<{ text: string } | { error: string }> {
     const profileConfig = this.deps.profileConfig();
     const scratch = join(this.deps.workDir, 'scratch');
@@ -1311,6 +1319,7 @@ export class DreamService {
           profileConfig.agentKind,
           profileConfig.preferences.dreamTuning?.effort ?? profileConfig.preferences.effort,
         ),
+        ...(promptCacheChars ? { promptCacheChars } : {}),
         nowait: true,
         actor,
         ...(cap ? { accountLineCap: cap } : {}),

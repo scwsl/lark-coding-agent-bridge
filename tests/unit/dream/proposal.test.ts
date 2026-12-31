@@ -48,6 +48,33 @@ function ctx(patch: Partial<ValidateContext> = {}): ValidateContext {
 }
 
 describe('buildDreamScopePrompt', () => {
+  it('opens word for word the same for every scope of a batch, with everything of the scope after it', () => {
+    const profileMemory = [{ id: 'aaaaaa', text: '全局：回复用中文' }];
+    const skills = [{ name: 'deploy', description: 'deploy steps', path: '/x/deploy/SKILL.md', source: 'team-lib' }];
+    const make = (scopeId: string, chat: string) =>
+      buildDreamScopePrompt({
+        scope: { ...scope, scopeId },
+        profileMemory,
+        chatMemory: [{ id: 'bbbbbb', text: chat }],
+        skills,
+        isAdmin: () => false,
+      });
+    const one = make('oc_one', '本群：周五发周报');
+    const two = make('oc_two', '本群：周一开会');
+    const shared = one.prompt.slice(0, one.sharedChars);
+    expect(two.prompt.slice(0, two.sharedChars)).toBe(shared);
+    expect(shared).toContain('全局：回复用中文');
+    expect(shared).toContain('deploy steps');
+    expect(shared).not.toContain('oc_one');
+    expect(shared).not.toContain('周五发周报');
+    const own = one.prompt.slice(one.sharedChars);
+    expect(own).toContain('"scope":"oc_one"');
+    expect(own).toContain('周五发周报');
+    expect(own).toContain('<transcript>');
+    // Said once: the shared part is not repeated after the split.
+    expect(own).not.toContain('全局：回复用中文');
+  });
+
   it('labels exchanges, marks only an admin speaking alone as admin, and masks secrets', () => {
     expect(built.refs.get('S1#1')?.admin).toBe(true);
     expect(built.refs.get('S1#2')?.admin).toBe(false);

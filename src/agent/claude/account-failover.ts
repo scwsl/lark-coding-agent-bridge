@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { log } from '../../core/logger';
 import type { AgentEvent, AgentRun, AgentRunOptions } from '../types';
 import { WINDOW_LABELS, type ClaudeAccountPool, type PickedAccount } from './accounts';
@@ -26,6 +27,38 @@ export interface AccountFailoverDeps {
   onSession?(sessionId: string): void;
   /** How long a refused attempt may take to exit before it is stopped. */
   exitWaitMs?: number;
+}
+
+/** A cache entry lives an hour from its last use; stop counting on it a little earlier. */
+const WARM_MS = 55 * 60_000;
+/** Shared prompt opening (hashed) → the account it was last sent on. Caches are per account. */
+const warmOpenings = new Map<string, { account: string; at: number }>();
+
+function openingKey(opts: AgentRunOptions): string | undefined {
+  if (!opts.promptCacheChars) return undefined;
+  return createHash('sha1').update(opts.prompt.slice(0, opts.promptCacheChars)).digest('hex');
+}
+
+/** The account last used for the same opening, while it is still below its lines. */
+function warmAccount(
+  opts: AgentRunOptions,
+  deps: AccountFailoverDeps,
+  without: ReadonlySet<string>,
+  cap: NonNullable<AgentRunOptions['accountLineCap']>,
+): PickedAccount | undefined {
+  const key = openingKey(opts);
+  const warm = key ? warmOpenings.get(key) : undefined;
+  if (!warm || Date.now() - warm.at > WARM_MS || without.has(warm.account)) return undefined;
+  const others = deps.pool.accounts().map((account) => account.id).filter((id) => id !== warm.account);
+  return deps.pool.pickReady(new Set([...without, ...others]), cap);
+}
+
+function rememberWarm(opts: AgentRunOptions, account: string): void {
+  const key = openingKey(opts);
+  if (!key) return;
+  const now = Date.now();
+  for (const [other, warm] of warmOpenings) if (now - warm.at > WARM_MS) warmOpenings.delete(other);
+  warmOpenings.set(key, { account, at: now });
 }
 
 /**
@@ -110,7 +143,12 @@ export function runWithAccountFailover(opts: AgentRunOptions, deps: AccountFailo
     // 课堂精练 runs are long: accounts that only take small runs come last —
     // but an account still under the cap beats one past it (pickReady, as in
     // `target`): `pick` would fall back to a past-the-line account first.
-    account = deps.pool.pickReady(new Set([...without(), ...deps.pool.tooBigFor('XL')]), cap) ?? deps.pool.pick(without(), cap);
+    // The account that already holds this opening in its cache comes first.
+    account =
+      warmAccount(opts, deps, without(), cap) ??
+      deps.pool.pickReady(new Set([...without(), ...deps.pool.tooBigFor('XL')]), cap) ??
+      deps.pool.pick(without(), cap);
+    if (account) rememberWarm(opts, account.id);
   } else {
     const picked = deps.pool.pickFor(tracker.current, { reserveUsd: tracker.reserveUsd(), exclude: without(), runId, ...(opts.sessionId ? { sessionId: opts.sessionId } : {}) });
     account = picked.account;

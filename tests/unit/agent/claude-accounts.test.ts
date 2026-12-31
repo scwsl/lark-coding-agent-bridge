@@ -1397,6 +1397,38 @@ describe('a per-run line cap (课堂精练)', () => {
     expect(pool.pick()?.id).toBe('backup');
   });
 
+  it('goes back to the account that has the shared opening cached, until that one is at its cap', async () => {
+    const { pool } = await poolInOrder(ROSTER, { five_hour: 98, seven_day: 90 });
+    pool.observe('backup', weekly(10));
+    pool.observe('default', weekly(60));
+    pool.observe('backup2', weekly(60));
+    const accountFor = async (patch: Partial<AgentRunOptions>): Promise<string> => {
+      const calls: string[] = [];
+      const run = runWithAccountFailover({ ...OPTS, accountLineCap: CAP, ...patch }, {
+        pool,
+        spawn: (_opts, account) => {
+          calls.push(account.id);
+          return fakeRun([{ type: 'done', sessionId: 's1', terminationReason: 'normal' }]);
+        },
+        labelOf: async (account) => account.label ?? account.id,
+      });
+      await collect(run);
+      return calls[0]!;
+    };
+    const batch = (own: string): Partial<AgentRunOptions> => ({ prompt: `shared opening|${own}`, promptCacheChars: 15 });
+    const first = await accountFor(batch('one'));
+    // Another account has more room now: a run of its own goes there, the next of the batch does not.
+    for (const { id } of pool.accounts()) pool.observe(id, weekly(id === first ? 75 : 5));
+    expect(await accountFor({ prompt: 'something else' })).not.toBe(first);
+    expect(await accountFor(batch('two'))).toBe(first);
+    expect(await accountFor({ prompt: 'other opening!!|x', promptCacheChars: 15 })).not.toBe(first);
+    // At the cap it is left alone, and the batch follows to where it went next.
+    pool.observe(first, weekly(85));
+    const next = await accountFor(batch('three'));
+    expect(next).not.toBe(first);
+    expect(await accountFor(batch('four'))).toBe(next);
+  });
+
   it('with every other account at the cap, finishes its turn where it is', async () => {
     const { pool } = await poolInOrder(ROSTER, { five_hour: 98, seven_day: 90 });
     pool.observe('backup', weekly(70));

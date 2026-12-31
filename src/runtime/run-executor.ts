@@ -64,6 +64,8 @@ export interface SubmitRunInput {
   threadId?: string;
   model?: string;
   effort?: string;
+  /** See AgentRunOptions.promptCacheChars. */
+  promptCacheChars?: number;
   images?: readonly string[];
   stopGraceMs?: number;
   guard?: RunGuard;
@@ -202,6 +204,7 @@ export class RunExecutor {
     const runOptions = {
       runId,
       prompt: input.policy.prompt,
+      ...(input.promptCacheChars ? { promptCacheChars: input.promptCacheChars } : {}),
       cwd: input.policy.cwdRealpath,
       sessionId: input.sessionId,
       threadId: input.threadId,
