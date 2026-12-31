@@ -132,6 +132,8 @@ export interface RunPlacement {
   text: string;
   /** The machine they named. */
   wanted?: 'here' | 'there';
+  /** Told when the run starts to wait for its files to be copied between the two. */
+  onCopy?: (way: 'push' | 'pull') => void;
 }
 
 export interface AgentRunOptions {

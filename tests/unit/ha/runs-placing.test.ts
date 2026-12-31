@@ -96,6 +96,18 @@ describe('placing', () => {
     expect(log).toEqual(['push session new,/ws,media']);
   });
 
+  it('tells which way files are being copied while the run waits for them', async () => {
+    const { placements, place } = setup();
+    const ways: string[] = [];
+    const placement = (text: string) => ({ placement: { text, onCopy: (way: 'push' | 'pull') => void ways.push(way) } });
+    await place(placement('hi'));
+    expect(ways).toEqual([]);
+    await place(placement('/big'));
+    placements.set('s1', 'hosted');
+    await place({ ...placement('打开桌面'), sessionId: 's1' });
+    expect(ways).toEqual(['push', 'pull']);
+  });
+
   it('no room over there: here', async () => {
     const { log, place } = setup({ full: '磁盘' });
     expect(await place(says('/big'))).toEqual({});

@@ -15,7 +15,17 @@ describe('startBusyNotice', () => {
     expect(send).not.toHaveBeenCalled();
     vi.advanceTimersByTime(BUSY_NOTICE_MS * 5);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith('oc_1', { markdown: expect.stringContaining('主机繁忙') }, target.sendOpts);
+    expect(send).toHaveBeenCalledWith('oc_1', { markdown: expect.stringContaining('主机响应较慢') }, target.sendOpts);
+  });
+
+  it('names what the message is waiting for at that moment', () => {
+    const send = vi.fn().mockResolvedValue({});
+    const notice = startBusyNotice({ send } as unknown as LarkChannel, target);
+    notice.at('files');
+    vi.advanceTimersByTime(BUSY_NOTICE_MS - 1);
+    notice.at('to-standby');
+    vi.advanceTimersByTime(1);
+    expect(send).toHaveBeenCalledWith('oc_1', { markdown: '⏳ 正在把会话同步到从机，好了就开始处理，不用重发。' }, target.sendOpts);
   });
 
   it('says nothing once cancelled', () => {

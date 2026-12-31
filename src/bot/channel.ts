@@ -2702,7 +2702,12 @@ async function submitBatchRun(
     ...(firstMsg.senderName ? { actorName: firstMsg.senderName } : {}),
     ...(knowledgeDedupe ? { knowledge: knowledgeDedupe } : {}),
     ...(gate ? { gate } : {}),
-    ...(ownerRun && !gate && !runGuard ? { placement: placementOf(batch.map((m) => m.content ?? '')) } : {}),
+    ...(ownerRun && !gate && !runGuard ? {
+          placement: {
+            ...placementOf(batch.map((m) => m.content ?? '')),
+            onCopy: (way) => run.busyNotice?.at(way === 'push' ? 'to-standby' : 'from-standby'),
+          },
+        } : {}),
     // 任务体量 does not depend on the rating: a pinned model, or 自动分级 off,
     // still sizes the run by its command and by whether it continues a conversation.
     ...(modelPin
@@ -3548,7 +3553,9 @@ async function runTakenBatch(
     autoResumer,
   } = deps;
   const { firstMsg, lastMsg, chatId, threadId, earlyReaction, run } = taken;
+  if (batch.some((m) => m.resources.length > 0)) run.busyNotice?.at('files');
   const { attachments, batchIds, quoteTargets, quotes } = await resolveBatchInputs(deps);
+  run.busyNotice?.at('preparing');
 
   const { modelPin, autoEffortPlan } = planBatchAutoEffort(deps, { chatId, attachments, quotes });
 

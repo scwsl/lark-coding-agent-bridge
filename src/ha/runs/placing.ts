@@ -276,6 +276,7 @@ export class Placing implements ClaudeElsewhere {
       try {
         if (sessionId) await sent.settled(sessionId);
         const files = [...this.deps.files.session(was === 'there' ? undefined : sessionId, cwd!), cwd!, ...this.deps.files.sent];
+        placement?.onCopy?.('push');
         const problem = await this.copy('push', files, PUSH_MS);
         // Where the conversation already is, it goes on with what is there.
         if (!problem || was === 'there') {
@@ -294,6 +295,7 @@ export class Placing implements ClaudeElsewhere {
     // What the standby did while it was on duty itself has come back with the duty.
     if (away === 'hosted') {
       await sent.settled(sessionId);
+      placement?.onCopy?.('pull');
       const problem = await this.copy('pull', [...this.deps.files.session(sessionId, cwd ?? ''), ...(cwd ? [cwd] : [])], PULL_MS);
       if (problem) log.warn('ha', 'run-moved-without-files', { runId: opts.runId, problem });
     }
