@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkHtmlFileSend, checkProcessMatch, checkTopicSend } from '../../../bin/topic-send-hook.mjs';
+import { checkExternalAttachment, checkHtmlFileSend, checkProcessMatch, checkTopicSend } from '../../../bin/topic-send-hook.mjs';
 import { topicSendHookSettings } from '../../../src/agent/claude/adapter';
 
 const ctx = {
@@ -174,7 +174,51 @@ describe('话题发送守卫：钩子进程与 settings', () => {
   it('settings 只挂在 Bash 上', () => {
     const s = topicSendHookSettings('/r', '/n');
     expect(s.hooks.PreToolUse).toEqual([
-      { matcher: 'Bash', hooks: [{ type: 'command', command: '"/n" "/r/bin/topic-send-hook.mjs"', timeout: 10 }] },
+      { matcher: 'Bash', hooks: [{ type: 'command', command: '"/n" "/r/bin/topic-send-hook.mjs"', timeout: 30 }] },
     ]);
+  });
+});
+
+describe('外部群附件守卫 checkExternalAttachment', () => {
+  const calls: string[] = [];
+  const get = (path: string) => {
+    calls.push(path);
+    if (path.includes('/messages/')) return { items: [{ chat_id: path.endsWith('om_out') ? 'oc_out' : 'oc_in' }] };
+    if (path.endsWith('oc_out')) return { external: true };
+    if (path.endsWith('oc_in') || path.endsWith('oc_cur')) return { external: false };
+    throw new Error('timeout');
+  };
+  const check = (cmd: string, c: typeof ctx | null = ctx) => checkExternalAttachment(cmd, c, get);
+
+  it('外部群：文件、图片、音视频、文件类型的 content 都拦', () => {
+    for (const a of ['--file ./a.pdf', '--image=./a.png', '--video ./a.mp4', '--audio ./a.opus', "--msg-type file --content '{}'"]) {
+      expect(check(`lark-cli im +messages-send --as bot --chat-id oc_out ${a}`)?.reason, a).toContain('外部群');
+    }
+    expect(check('lark-cli im +messages-reply --message-id om_out --reply-in-thread --file ./a.pdf')?.reason).toContain('外部群');
+    expect(check('lark-cli im +messages-reply --message-id om_last --file ./a.pdf', { ...ctx, chatId: 'oc_out' })?.reason).toContain('外部群');
+  });
+
+  it('变量、循环、bash -c 里的也认得；一批里有一个外部群就拦', () => {
+    expect(check('C=oc_out; lark-cli im +messages-send --chat-id "$C" --file ./a.pdf')?.reason).toContain('外部群');
+    expect(check('for c in oc_in oc_out; do lark-cli im +messages-send --chat-id $c --file ./a.pdf; done')?.reason).toContain('外部群');
+    expect(check("bash -c 'lark-cli im +messages-send --chat-id oc_out --file ./a.pdf'")?.reason).toContain('外部群');
+  });
+
+  it('核实不了就不发：查询失败、变量展开不了', () => {
+    expect(check('lark-cli im +messages-send --chat-id oc_down --file ./a.pdf')?.reason).toContain('核实不了');
+    expect(check('lark-cli im +messages-send --chat-id "$(cat id)" --file ./a.pdf')?.reason).toContain('核实不了');
+  });
+
+  it('内部群放行，没有 run-context 也能判断', () => {
+    expect(check('lark-cli im +messages-send --chat-id oc_in --file ./a.pdf')).toBeNull();
+    expect(check('lark-cli im +messages-reply --message-id om_x --file ./a.pdf', null)).toBeNull();
+  });
+
+  it('不带附件的命令不查群信息', () => {
+    calls.length = 0;
+    expect(check('lark-cli im +messages-send --chat-id oc_out --text hi')).toBeNull();
+    expect(check('lark-cli im +messages-send --chat-id oc_out --msg-type interactive --content {}')).toBeNull();
+    expect(check('git status')).toBeNull();
+    expect(calls).toEqual([]);
   });
 });

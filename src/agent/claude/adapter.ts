@@ -657,7 +657,7 @@ export function topicSendHookSettings(root: string = bridgeRoot(), nodeBinary: s
   const script = join(root, 'bin', 'topic-send-hook.mjs');
   return {
     hooks: {
-      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `"${nodeBinary}" "${script}"`, timeout: 10 }] }],
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `"${nodeBinary}" "${script}"`, timeout: 30 }] }],
     },
   };
 }

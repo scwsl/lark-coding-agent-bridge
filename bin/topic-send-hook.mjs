@@ -5,8 +5,11 @@
 // 读不到 run-context、解析异常等一律放行（只在确定命中时才拦）。
 // 另含 HTML 发送守卫（主人 2026-12-22 定）：不论谁发起、发到哪里，都不把 .html 当文件发，
 // 改用 occam-html-publish 发成在线文档、回复里贴链接。这一条不需要 run-context。
+// 外部群附件守卫（主人 2026-12-31 定）：含外部成员的会话里不发文件、图片、音视频，谁发起都一样；
+// 查不到会话是不是外部群时也不发。只在命令确实带附件时才查一次群信息。
 // 还有按名字结束进程的守卫（主人 2026-12-27 定）：macOS 的 pkill / pgrep / killall 遇到第一个
 // 匹配词就不再认选项，写在后面的选项会被当成又一个匹配词，误杀一大片无关进程。
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -201,6 +204,85 @@ export function checkHtmlFileSend(command, depth = 0, whole = command) {
   }
 }
 
+const ATTACH_FLAGS = ['--file', '--image', '--video', '--audio'];
+const ATTACH_TYPES = /^(?:file|image|media|audio|video|folder)$/;
+
+/** 变量展开后的确定取值；还带着变量或命令替换的不算。 */
+function literalValues(value, command) {
+  return possibleValues(value, command).filter((v) => v && !/[$`]/.test(v));
+}
+
+/** 命令里所有「往会话发附件」的目标：{ chat } / { message }，写成变量又展开不了的是 { unknown: true }。 */
+export function attachmentTargets(command, depth = 0, whole = command) {
+  const out = [];
+  if (typeof command !== 'string' || !command.includes('lark-cli')) return out;
+  for (const tokens of splitSegments(command)) {
+    if (depth < 3 && tokens.some((t) => /(^|\/)(bash|sh|zsh|eval|xargs|env)$/.test(t))) {
+      for (const t of tokens) if (/\s/.test(t) && t.includes('lark-cli')) out.push(...attachmentTargets(t, depth + 1, whole));
+    }
+    const at = tokens.findIndex((t) => /(^|\/)lark-cli$/.test(t));
+    if (at < 0) continue;
+    const args = tokens.slice(at + 1);
+    const im = args.indexOf('im');
+    if (im < 0 || !['+messages-send', '+messages-reply'].includes(args[im + 1])) continue;
+    const attached =
+      ATTACH_FLAGS.some((f) => flagValue(args, f) !== undefined) || ATTACH_TYPES.test(flagValue(args, '--msg-type') ?? '');
+    if (!attached || args.includes('--dry-run')) continue;
+    for (const [flag, key] of [['--chat-id', 'chat'], ['--message-id', 'message']]) {
+      const value = flagValue(args, flag);
+      if (value === undefined) continue;
+      const ids = literalValues(value, whole);
+      out.push(...(ids.length ? ids.map((id) => ({ [key]: id })) : [{ unknown: true }]));
+    }
+  }
+  return out;
+}
+
+function larkGet(path) {
+  const r = spawnSync('lark-cli', ['api', 'GET', path, '--as', 'bot'], { encoding: 'utf8', timeout: 4000 });
+  const text = r.stdout ?? '';
+  const body = JSON.parse(text.slice(text.indexOf('{')));
+  return body.data ?? body;
+}
+
+/** 会话是否含外部成员：true / false，查不到返回 undefined。 */
+export function isExternalChat(chatId, get = larkGet) {
+  try {
+    const { external } = get(`/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`);
+    return typeof external === 'boolean' ? external : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function chatOfMessage(messageId, ctx, get) {
+  if (ctx?.chatId && Array.isArray(ctx.messageIds) && ctx.messageIds.includes(messageId)) return ctx.chatId;
+  try {
+    return get(`/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`).items?.[0]?.chat_id;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 判定命令是否往外部会话发附件。命中（或核实不了）返回 { reason }，否则 null。 */
+export function checkExternalAttachment(command, ctx, get = larkGet) {
+  const seen = new Map();
+  for (const t of attachmentTargets(command)) {
+    const chat = t.unknown ? undefined : (t.chat ?? chatOfMessage(t.message, ctx, get));
+    if (chat && !seen.has(chat)) seen.set(chat, isExternalChat(chat, get));
+    const external = chat ? seen.get(chat) : undefined;
+    if (external === false) continue;
+    return {
+      reason: external
+        ? '目标会话是外部群（含公司外成员），不能往里发文件、图片或音视频（主人 2026-12-31 定，谁发起都一样）。' +
+          '内部资料的正文和在线文档链接也不要贴进去。不要换个写法再发：告诉对方本群有外部成员、资料不能发在这里，要资料的内部同事请私聊我。'
+        : '核实不了目标会话是不是外部群，附件先不发（主人 2026-12-31 定）。会话或消息 id 用变量写的，改成直接写 id 再试一次；' +
+          '仍查不到就照实说明没发出去。',
+    };
+  }
+  return null;
+}
+
 const BY_NAME = /^(?:\/usr)?(?:\/bin\/)?(pkill|pgrep|killall)$/;
 /** 后面还要跟一个取值的单字母选项。 */
 const VALUE_LETTERS = { pkill: 'FGPUdgtu', pgrep: 'FGPUdgtu', killall: 'utc' };
@@ -270,11 +352,14 @@ function main() {
       const command = String(event.tool_input?.command ?? '');
       const always = checkHtmlFileSend(command) ?? checkProcessMatch(command);
       const file = process.env.LARK_CHANNEL_RUN_CONTEXT;
-      if (always) deny(always.reason);
-      else if (file) {
-        const hit = checkTopicSend(command, JSON.parse(readFileSync(file, 'utf8')));
-        if (hit) deny(hit.reason);
+      let ctx = null;
+      try {
+        if (file) ctx = JSON.parse(readFileSync(file, 'utf8'));
+      } catch {
+        /* 没有 run-context：话题守卫放行，外部群照查 */
       }
+      const hit = always ?? checkTopicSend(command, ctx) ?? checkExternalAttachment(command, ctx);
+      if (hit) deny(hit.reason);
     } catch {
       /* 放行 */
     }
